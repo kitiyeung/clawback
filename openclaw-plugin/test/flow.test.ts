@@ -7,6 +7,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import entry from "../src/index.js";
+import { fakeDurableDelivery, fakeRuntimeState } from "./fake-host.js";
 
 const BUSY_ID = "11111111-1111-1111-1111-111111111111";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -48,11 +49,14 @@ test("hold during BUSY, debrief, answer, release after the block", async () => {
     registerService: (s: any) => (service = s),
     runtime: {
       channel: { outbound: { loadAdapter: async () => ({ sendText: async (ctx: any) => sent.push(ctx) }) } },
+      state: fakeRuntimeState(() => stateDir),
       system: { enqueueSystemEvent: (text: string, opts: any) => events.push({ text, opts }), requestHeartbeat: () => undefined },
     },
   };
   (entry as any).register(api);
-  await service.start({ stateDir: await mkdtemp(join(tmpdir(), "busybar-")), config: {}, logger: api.logger });
+  fakeDurableDelivery(api, hooks);
+  const stateDir = await mkdtemp(join(tmpdir(), "busybar-"));
+  await service.start({ stateDir, config: {}, logger: api.logger });
   const listenUrl = /listener for the Bar app on (\S+)/.exec(logs.join("\n"))![1]!;
   const auth = { authorization: "Bearer test-token-0123456789" };
 

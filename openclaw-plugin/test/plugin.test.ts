@@ -7,6 +7,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import entry from "../src/index.js";
+import { fakeDurableDelivery, fakeRuntimeState, readState, writeState } from "./fake-host.js";
 
 const BUSY_ID = "11111111-1111-1111-1111-111111111111";
 const CUSTOM_ID = "22222222-2222-2222-2222-222222222222";
@@ -103,9 +104,11 @@ async function harness(pluginConfig: Record<string, unknown>, stateDir?: string)
         enqueueSystemEvent: (text: string, opts: any) => events.push({ text, opts }),
         requestHeartbeat: (opts: any) => heartbeats.push(opts),
       },
+      state: fakeRuntimeState(() => dir),
     },
   };
   (entry as any).register(api);
+  fakeDurableDelivery(api, hooks);
   const dir = stateDir ?? (await mkdtemp(join(tmpdir(), "busybar-plugin-")));
   let listenUrl = "";
   let token: string = (pluginConfig.listen as any)?.token ?? "";
@@ -255,7 +258,7 @@ test("101 messages in one block: the first 100 are held, the 101st goes now with
   }
 });
 
-test("release: unknown channels and failed sends stay in the debrief; notes are never sent", async () => {
+test("release: what OpenClaw doesn't take stays and is offered again; a failed send is its queue's; notes are never sent", async () => {
   const bar = await fakeBar();
   const p = await harness({ bar: { address: bar.url, pollSeconds: 1 }, listen });
   try {
@@ -269,12 +272,13 @@ test("release: unknown channels and failed sends stay in the debrief; notes are 
     bar.free();
     await sleep(POLL_WAIT);
     assert.deepEqual(p.sent.map((s) => [s.channel, s.text]), [["slack", "to slack"]]);
-    assert.ok(p.logs.some((l) => /no outbound adapter for pigeon/.test(l)));
-    assert.ok(p.logs.some((l) => /could not release h\d+: network down/.test(l)));
+    assert.ok(p.logs.some((l) => /OpenClaw did not take a message for pigeon: no outbound adapter for pigeon/.test(l)));
     const doc = await p.bar("GET", "/busybar/v1/debrief");
     const byText = Object.fromEntries(doc.json.items.map((i: any) => [i.text, i]));
     assert.equal(byText["to slack"].agent, "research", "agent comes from the session key");
     assert.equal(byText["3 papers found"].channel, "debrief");
+    assert.equal(byText["to nowhere"].released, undefined, "not taken: still waiting");
+    assert.equal(byText["will fail"].released, true, "taken by OpenClaw's queue, which retries it; never sent twice by the plugin");
 
     // The next block's end retries what didn't go out.
     p.adapters.add("pigeon");
@@ -588,12 +592,12 @@ test("restart after a long outage: the old block closes at its last-seen time; a
     await first.stop();
   }
   // Pretend the gateway was down for two hours after the Bar was last seen in focus.
-  const file = join(first.stateDir, "busybar", "state.json");
-  const state = JSON.parse(await readFile(file, "utf8"));
+  const rows = await readState(first.stateDir);
+  const state = rows.state;
   const t = Math.round(Date.now() / 1000) - 7200;
   state.block.startedAt = t - 600;
   state.block.lastSeen = t;
-  await writeFile(file, JSON.stringify(state), "utf8");
+  await writeState(first.stateDir, rows);
 
   // The Bar is in a new focus block now: the old one counts 10 min, and its message waits for this block's end.
   const second = await harness(config, first.stateDir);
@@ -623,11 +627,11 @@ test("restart after a long outage: the old block closes at its last-seen time; a
   } finally {
     await third.stop();
   }
-  const f3 = join(third.stateDir, "busybar", "state.json");
-  const s3 = JSON.parse(await readFile(f3, "utf8"));
+  const rows3 = await readState(third.stateDir);
+  const s3 = rows3.state;
   s3.block.startedAt = t - 60;
   delete s3.block.lastSeen;
-  await writeFile(f3, JSON.stringify(s3), "utf8");
+  await writeState(third.stateDir, rows3);
   bar.free();
   const fourth = await harness(config, third.stateDir);
   try {
@@ -657,7 +661,7 @@ test("a failed send is tried once per reading, even when a retry is due as the b
     const logs = p.logs.filter((l) => /no outbound adapter for pigeon/.test(l));
     assert.equal(logs.length, 2);
     await p.stop();
-    const state = JSON.parse(await readFile(join(p.stateDir, "busybar", "state.json"), "utf8"));
+    const state = (await readState(p.stateDir)).state;
     assert.equal(state.held.find((h: any) => h.text === "nowhere").attempts, 2);
   } finally {
     await p.stop();
@@ -760,7 +764,7 @@ test("auto-reply: custom text with name, minutes and title only when revealTitle
   }
 });
 
-test("attachments are held and released whole (#112): media alone, with a caption, and channels that can't send media", async () => {
+test("attachments are held and released whole (#112): handed to OpenClaw as one payload with the caption", async () => {
   const bar = await fakeBar();
   const p = await harness({ bar: { address: bar.url, pollSeconds: 1 }, listen });
   const media = (...mediaUrls: string[]) => ({ mediaUrls });
@@ -768,34 +772,23 @@ test("attachments are held and released whole (#112): media alone, with a captio
     await p.start();
     bar.block(BUSY_ID, "busy");
     await sleep(POLL_WAIT);
-    const wa = { ...CTX, channelId: "whatsapp" };
-    assert.equal(p.sending({ to: "wa:1", content: "", metadata: media("file:///a.png", "file:///b.pdf") }, wa)?.cancel, true, "media alone is held");
-    assert.equal(p.sending({ to: "dc:1", content: "see chart", metadata: media("file:///c.png") }, { ...CTX, channelId: "discord" })?.cancel, true);
-    assert.equal(p.sending({ to: "telegram:42", content: "voice note", metadata: media("file:///v.ogg") })?.cancel, true);
-
+    assert.equal(p.sending({ to: "wa:1", content: "", metadata: media("file:///a.png") }, { ...CTX, channelId: "whatsapp" })?.cancel, true, "media alone is held");
+    assert.equal(p.sending({ to: "dc:1", content: "see chart", metadata: media("file:///c.png", "file:///d.png") }, { ...CTX, channelId: "discord" })?.cancel, true);
+    const items = (await p.bar("GET", "/busybar/v1/debrief")).json.items;
+    assert.deepEqual(items.map((i: any) => [i.text, i.media]), [["see chart [2 attachments]", 2], ["[1 attachment]", 1]], "newest first");
+    await p.stop();
+    const state = (await readState(p.stateDir)).state;
+    assert.deepEqual(state.held.map((h: any) => h.media).sort(), [["file:///a.png"], ["file:///c.png", "file:///d.png"]], "kept with its attachments across a restart");
+    await p.start();
     bar.free();
     await sleep(POLL_WAIT);
-    // WhatsApp sends one by one, the caption with the first; the second fails, then the retry sends only what's left.
-    await sleep(POLL_WAIT * 3);
     assert.deepEqual(
       p.sent.map((s) => [s.channel, s.kind, s.text, s.mediaUrl, s.payload?.mediaUrls]),
       [
         ["whatsapp", "media", "", "file:///a.png", undefined],
-        ["discord", "payload", "see chart", "file:///c.png", ["file:///c.png"]],
-        ["whatsapp", "media", "", "file:///b.pdf", undefined],
+        ["discord", "payload", "see chart", "file:///c.png", ["file:///c.png", "file:///d.png"]],
       ],
     );
-    assert.equal(p.sent[1].payload.text, "see chart");
-    // Telegram here can only send text: never the caption alone; the debrief says to open it on the phone.
-    assert.ok(p.logs.some((l) => /telegram can't send attachments; h\d+ stays in the debrief to open on the phone/.test(l)));
-    const items = (await p.bar("GET", "/busybar/v1/debrief")).json.items;
-    const tg = items.find((i: any) => i.channel === "telegram");
-    assert.deepEqual([tg.text, tg.media, tg.phone, tg.released], ["voice note [1 attachment, open on phone]", 1, true, undefined]);
-    assert.deepEqual(items.find((i: any) => i.channel === "whatsapp").released, true);
-    await p.stop();
-    const state = JSON.parse(await readFile(join(p.stateDir, "busybar", "state.json"), "utf8"));
-    const kept = state.held.find((h: any) => h.channel === "telegram");
-    assert.deepEqual([kept.media, kept.phone, kept.released], [["file:///v.ogg"], true, false], "kept with its attachments across a restart");
   } finally {
     await p.stop();
     await bar.close();
@@ -813,6 +806,7 @@ test("auto-reply never carries the held message's attachments (#112)", async () 
     p.dispatch(dm("77"));
     const result = p.sending({ to: "telegram:77", content: "here's the chart", metadata: { mediaUrls: ["file:///c.png"] } }, ctx);
     assert.equal(result.cancel, true, "the original is cancelled, not rewritten");
+    // The auto-reply goes out through OpenClaw's delivery during focus: the plugin's own message is not held again.
     assert.equal(result.content, undefined);
     await sleep(50);
     assert.equal(p.sent.length, 1);
@@ -823,7 +817,7 @@ test("auto-reply never carries the held message's attachments (#112)", async () 
     p.dispatch(dm("78", { channel: "nowhere" }));
     assert.equal(p.sending({ to: "nowhere:78", content: "", metadata: { mediaUrls: ["file:///d.png"] } }, { ...ctx, channelId: "nowhere" })?.cancel, true);
     await sleep(50);
-    assert.ok(p.logs.some((l) => /could not send the auto-reply: no outbound adapter for nowhere/.test(l)));
+    assert.ok(p.logs.some((l) => /OpenClaw did not take a message for nowhere: no outbound adapter for nowhere/.test(l)));
   } finally {
     await p.stop();
     await bar.close();
@@ -961,7 +955,7 @@ test("pairing: a code connects both ways, the Bar is remembered, and focus is wa
     assert.equal(bar.puts.length, 1);
     assert.equal(bar.puts[0].values.token, TOKEN);
     assert.equal(bar.puts[0].values.demo, false);
-    assert.equal((await readFile(join(p.stateDir, "busybar", "bar-address"), "utf8")).trim(), bar.url);
+    assert.equal((await readState(p.stateDir))["bar-address"], bar.url);
     assert.doesNotMatch(await p.tool("busybar_status", {}), /Not paired/);
     bar.block(BUSY_ID, "busy");
     await sleep(POLL_WAIT);
@@ -989,10 +983,39 @@ test("pairing: only the owner gets the tool, and a configured Bar address is not
     assert.match(await p.tool("busybar_pair", { code: "4K7Q9M" }), /isn't running yet/);
     await p.start();
     assert.match(await p.tool("busybar_pair", { code: "4K7Q9M" }), /^Paired/);
-    await assert.rejects(readFile(join(p.stateDir, "busybar", "bar-address"), "utf8"));
+    assert.equal((await readState(p.stateDir))["bar-address"], undefined);
     assert.match(await p.tool("busybar_pair", { code: "ZZZZZZ" }), /No Bar is showing that code/);
   } finally {
     await p.stop();
     await bar.close();
   }
 });
+
+test("state from before 0.3: state.json and bar-address move into OpenClaw's plugin state once, then the files are deleted", async () => {
+  const bar = await fakeBar();
+  const dir = await mkdtemp(join(tmpdir(), "busybar-plugin-"));
+  const old = join(dir, "busybar");
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(old, { recursive: true });
+  await writeFile(join(old, "state.json"), JSON.stringify({ seq: 7, held: [{ id: "h7", kind: "held", agent: "main", channel: "telegram", to: "telegram:42", text: "from 0.2", at: 1, released: false }] }), "utf8");
+  await writeFile(join(old, "bar-address"), `${bar.url}\n`, "utf8");
+  const p = await harness({ bar: { pollSeconds: 1 }, listen }, dir);
+  try {
+    await p.start();
+    assert.ok(p.logs.some((l) => /moved state\.json into OpenClaw's plugin state/.test(l)));
+    await assert.rejects(readFile(join(old, "state.json"), "utf8"), "the old file with private text is gone");
+    await assert.rejects(readFile(join(old, "bar-address"), "utf8"));
+    const rows = await readState(dir);
+    assert.equal(rows["bar-address"], bar.url);
+    assert.equal(rows.state.held[0].text, "from 0.2");
+    assert.deepEqual((await p.bar("GET", "/busybar/v1/debrief")).json.items.map((i: any) => i.text), ["from 0.2"]);
+    // The paired Bar from the old file is watched.
+    bar.block(BUSY_ID, "busy");
+    await sleep(POLL_WAIT);
+    assert.equal(p.sending({ to: "telegram:42", content: "held" })?.cancel, true);
+  } finally {
+    await p.stop();
+    await bar.close();
+  }
+});
+
