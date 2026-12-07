@@ -174,6 +174,7 @@ export default definePluginEntry({
       try {
         const old = normalizeBarAddress(await readFile(barFile, "utf8"));
         if (old) await kv.register(BAR_KEY, old);
+        // Only once it is saved: a failed register leaves the file for the next start.
         await rm(barFile, { force: true });
       } catch {
         // no file from an older version
@@ -749,7 +750,14 @@ export default definePluginEntry({
                     { fetch, discover: () => discoverBars(), localAddressTo },
                   );
                   if (!result.ok) return text(result.message);
-                  if (fresh !== listenerToken) await useBarToken(fresh);
+                  if (fresh !== listenerToken) {
+                    try {
+                      await useBarToken(fresh);
+                    } catch (err) {
+                      // The Bar has the new token and the listener uses it now; only a restart would bring back the old one.
+                      warn(`can't save the new Bar token (${String(err)}); after a gateway restart, pair the Bar again`);
+                    }
+                  }
                   log(`paired with the Bar at ${result.bar}; it calls ${result.listener}`);
                   if (!config.bar.address && result.bar !== barAddress) {
                     try {
