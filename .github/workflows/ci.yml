@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bar-app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bar-app
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: bar-app/.nvmrc
+          cache: npm
+          cache-dependency-path: bar-app/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Test the pure logic (views, debrief reader, demo source)
+        run: npm test
+      - run: npm run build
+
+  openclaw-plugin:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: openclaw-plugin
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: openclaw-plugin/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - name: Test with coverage (fails under 90% lines, 85% branches)
+        run: npm run test:coverage
+      - run: npm run build
+      - name: Pack the installable plugin (what `openclaw plugins install` takes)
+        run: npm pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clawback-openclaw-plugin
+          path: openclaw-plugin/kitiyeung-openclaw-clawback-*.tgz
+          if-no-files-found: error
+      # ClawHub's own checks, offline and without a login. Nothing is published.
+      - name: ClawHub package checks (Plugin Inspector, publish dry run)
+        run: |
+          npx --yes clawhub@0.27.0 package validate . --out "$RUNNER_TEMP/clawhub-reports" --openclaw-version 2026.11.4
+          npx --yes clawhub@0.27.0 package publish . --family code-plugin --dry-run
+
+  # The whole loop without a Bar: the built app runs headless against tools/fake-bar.mjs, the built plugin runs
+  # in-process with its real listener and Bar watcher (docs/e2e.md).
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            bar-app/package-lock.json
+            openclaw-plugin/package-lock.json
+      - name: Build the Bar app
+        working-directory: bar-app
+        run: npm ci && npm run build
+      - name: Build the plugin
+        working-directory: openclaw-plugin
+        run: npm ci --ignore-scripts && npm run build
+      - name: End-to-end tests
+        run: node --test --test-timeout=60000 tools/e2e.test.mjs
+        env:
+          E2E_FRAMES: e2e-frames
+      - name: Keep the approximate frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-frames
+          path: e2e-frames
+          if-no-files-found: ignore
+
+  # The same loop on the real BUSY Bar emulator (firmware in WebAssembly, no install step), pinned to a tested commit.
+  e2e-emulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: busy-app/busybar-emulator
+          ref: dc97750700d5a8921d7b34a598b786bbd9381139
+          path: .emulator
+          fetch-depth: 1
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            bar-app/package-lock.json
+            openclaw-plugin/package-lock.json
+      - name: Build the Bar app
+        working-directory: bar-app
+        run: npm ci && npm run build
+      - name: Build the plugin
+        working-directory: openclaw-plugin
+        run: npm ci --ignore-scripts && npm run build
+      - name: Loop on the emulator (firmware 1.3.1 and 1.5.1)
+        run: |
+          node tools/emu-e2e.mjs --emulator .emulator --port 8642 --firmware 1.3.1 --out e2e-emulator/1.3.1
+          node tools/emu-e2e.mjs --emulator .emulator --port 8642 --firmware 1.5.1 --out e2e-emulator/1.5.1
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-emulator
+          path: e2e-emulator
+          if-no-files-found: ignore

@@ -1,0 +1,26 @@
+{
+  "gateway": { "mode": "local", "port": 18789, "bind": "loopback", "auth": { "mode": "token", "token": "replace-with-a-local-test-token" } },
+  "commands": { "ownerAllowFrom": ["telegram:4242"] },
+  "models": {
+    "providers": {
+      "scripted": {
+        "baseUrl": "http://127.0.0.1:8082/v1",
+        "apiKey": "not-a-real-key",
+        "api": "openai-completions",
+        "models": [{ "id": "scripted", "name": "Scripted test model", "api": "openai-completions", "reasoning": false, "input": ["text"], "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }, "contextWindow": 128000, "maxTokens": 4096 }]
+      }
+    }
+  },
+  "agents": { "defaults": { "model": { "primary": "scripted/scripted" } } },
+  "channels": {
+    "telegram": {
+      "enabled": true,
+      "botToken": "123456:TEST-not-a-real-token",
+      "apiRoot": "http://127.0.0.1:8081",
+      "dmPolicy": "allowlist",
+      "allowFrom": ["4242"],
+      "network": { "dangerouslyAllowPrivateNetwork": true },
+      "streaming": { "mode": "off" }
+    }
+  }
+}

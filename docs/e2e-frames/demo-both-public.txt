@@ -1,0 +1,22 @@
+front:
+  f_l1       text      (19,-1) bold #FFC400FF "2 asks"
+  f_char     animation (0,0)   animation
+  f_l2       text      (19,8) small #A0A0A0FF "21 held today"
+back:
+  b_cap      text      (2,0) small #AAAAAAFF "DEMO: AFTER 25 MIN FOCUS"
+  b_pos      text      (143,0) small #AAAAAAFF "1/10"
+  b_who      text      (16,10) bold #FFFFFFFF "Next block"
+  b_meta     text      (83,12) small #666666FF "FROM MAIN"
+  b_thm      rectangle (144,12)  #FFFFFFFF 2x6
+  b_icon     xpmbitmap (2,13)   xpmbitmap
+  b_trk1     rectangle (144,18)  #333333FF 2x50
+  b_t0       text      (2,25) large #FFFFFFFF "A focus block is ready"
+  b_pill     rectangle (1,54)   34x12
+  b_c0       text      (7,55) small #FFFFFFFF "25 MIN"
+  b_c1       text      (39,55) small #666666FF "WITH YOUR BUSY LOOK"
+  b_h0       text      (2,70) small #FFFFFFFF "START"
+  b_h1       text      (28,70) small #666666FF "FOCUS"
+  b_h2       text      (57,70) small #FFFFFFFF "OK"
+  b_h3       text      (70,70) small #666666FF "LENGTH"
+  b_h4       text      (102,70) small #FFFFFFFF "BACK"
+  b_h5       text      (125,70) small #666666FF "SKIP"

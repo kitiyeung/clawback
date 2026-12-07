@@ -1,0 +1,25 @@
+front:
+  f_l1       text      (19,-1) bold #FFC400FF "2 asks"
+  f_char     animation (0,0)   animation
+  f_l2       text      (19,8) small #A0A0A0FF "21 held today"
+back:
+  b_cap      text      (2,0) small #AAAAAAFF "DEMO: AFTER 25 MIN FOCUS"
+  b_pos      text      (143,0) small #AAAAAAFF "2/10"
+  b_who      text      (16,10) bold #FFFFFFFF "main"
+  b_meta     text      (47,12) small #666666FF "ASKS YOU"
+  b_trk0     rectangle (144,12)  #333333FF 2x6
+  b_icon     xpmbitmap (2,13)   xpmbitmap
+  b_thm      rectangle (144,18)  #FFFFFFFF 2x6
+  b_trk1     rectangle (144,24)  #333333FF 2x44
+  b_t0       text      (2,25) large #FFFFFFFF "Ship v1 to the catalog"
+  b_t1       text      (2,38) large #FFFFFFFF "today?"
+  b_pill     rectangle (26,54)   45x12
+  b_c0       text      (7,55) small #AAAAAAFF "Yes"
+  b_c1       text      (32,55) small #FFFFFFFF "Tomorrow"
+  b_c2       text      (79,55) small #AAAAAAFF "No"
+  b_h0       text      (2,70) small #FFFFFFFF "OK"
+  b_h1       text      (15,70) small #666666FF "CHANGE"
+  b_h2       text      (51,70) small #FFFFFFFF "START"
+  b_h3       text      (77,70) small #666666FF "SEND"
+  b_h4       text      (103,70) small #FFFFFFFF "BACK"
+  b_h5       text      (126,70) small #666666FF "SKIP"

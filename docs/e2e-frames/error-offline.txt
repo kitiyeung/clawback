@@ -1,0 +1,14 @@
+front:
+  f_l1       text      (19,-1) bold #FFC400FF "Offline"
+  f_char     animation (0,0)   animation
+  f_l2       text      (19,8) small #A0A0A0FF "see back"
+back:
+  b_cap      text      (2,0) small #AAAAAAFF "DEBRIEF"
+  b_char     animation (4,16)   animation
+  b_t0       text      (42,16) large #FFFFFFFF "Offline"
+  b_t1       text      (42,33) small #AAAAAAFF "Check the address and"
+  b_t2       text      (42,42) small #AAAAAAFF "token in the settings."
+  b_h0       text      (2,70) small #FFFFFFFF "START"
+  b_h1       text      (28,70) small #666666FF "FOCUS 25 MIN"
+  b_h2       text      (86,70) small #FFFFFFFF "OK"
+  b_h3       text      (99,70) small #666666FF "TRY NOW"

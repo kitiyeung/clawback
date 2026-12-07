@@ -1,0 +1,269 @@
+{
+  "id": "busybar",
+  "name": "Clawback for BUSY Bar",
+  "description": "Agents go quiet while your BUSY Bar says you're focused; the Bar app is your debrief between blocks.",
+  "categories": [
+    "productivity"
+  ],
+  "contracts": {
+    "tools": [
+      "busybar_post",
+      "busybar_ask",
+      "busybar_suggest_block",
+      "busybar_label",
+      "busybar_rules",
+      "busybar_status",
+      "busybar_pair"
+    ]
+  },
+  "skills": [
+    "./skills"
+  ],
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "bar": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string",
+            "default": ""
+          },
+          "token": {
+            "type": "string",
+            "default": ""
+          },
+          "pollSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300,
+            "default": 10
+          }
+        }
+      },
+      "listen": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "host": {
+            "type": "string",
+            "default": "0.0.0.0"
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65535,
+            "default": 18790
+          },
+          "token": {
+            "type": "string",
+            "default": ""
+          },
+          "postToken": {
+            "type": "string",
+            "default": ""
+          },
+          "publicUrl": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      },
+      "presets": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "busy": {
+            "type": "string",
+            "enum": [
+              "deep_work",
+              "urgent_only",
+              "off"
+            ],
+            "default": "deep_work"
+          },
+          "custom": {
+            "type": "string",
+            "enum": [
+              "deep_work",
+              "urgent_only",
+              "off"
+            ],
+            "default": "urgent_only"
+          },
+          "onCall": {
+            "type": "string",
+            "enum": [
+              "deep_work",
+              "urgent_only",
+              "off"
+            ],
+            "default": "deep_work"
+          }
+        }
+      },
+      "allow": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          }
+        }
+      },
+      "urgent": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "urgent",
+              "asap",
+              "emergency",
+              "blocked",
+              "approval needed"
+            ]
+          }
+        }
+      },
+      "releaseOnEnd": {
+        "type": "boolean",
+        "default": true
+      },
+      "focusContext": {
+        "type": "boolean",
+        "default": true
+      },
+      "engagedMinutes": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 120,
+        "default": 10
+      },
+      "timeZone": {
+        "type": "string",
+        "default": ""
+      },
+      "packs": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "approvals": { "type": "string", "enum": ["off", "urgent", "allow"], "default": "off" },
+          "incidents": { "type": "string", "enum": ["off", "urgent", "allow"], "default": "off" },
+          "meetings": { "type": "string", "enum": ["off", "urgent", "allow"], "default": "off" }
+        }
+      },
+      "autoReply": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": { "type": "boolean", "default": false },
+          "text": { "type": "string", "maxLength": 300, "default": "Focused until {until}. I'll pass this on after." },
+          "name": { "type": "string", "maxLength": 40, "default": "" },
+          "revealTitle": { "type": "boolean", "default": false },
+          "except": { "type": "array", "items": { "type": "string" }, "default": [] }
+        }
+      }
+    }
+  },
+  "uiHints": {
+    "bar.address": {
+      "label": "BUSY Bar address",
+      "placeholder": "http://192.168.1.30",
+      "help": "The Bar's address on its network. Location is up to you: LAN, VPN or relay."
+    },
+    "bar.token": {
+      "label": "BUSY Bar API token",
+      "sensitive": true,
+      "help": "Only if the Bar's HTTP API is locked."
+    },
+    "listen.publicUrl": {
+      "label": "Listener address for the Bar",
+      "placeholder": "https://bar-relay.example.com",
+      "help": "Only when the Bar reaches the listener through a relay or proxy. Empty: pairing uses this machine's address on the Bar's network."
+    },
+    "listen.host": {
+      "label": "Listener host",
+      "placeholder": "0.0.0.0"
+    },
+    "listen.port": {
+      "label": "Listener port",
+      "placeholder": "18790"
+    },
+    "listen.token": {
+      "label": "Listener token",
+      "sensitive": true,
+      "help": "The Bar app's token: reads the debrief and answers questions. Empty: one is generated and kept in the plugin's state folder."
+    },
+    "listen.postToken": {
+      "label": "Listener post token",
+      "sensitive": true,
+      "help": "For scripts, CI and hooks: can only post notes, ask questions and read the answers to its own questions. Empty: one is generated and kept in the plugin's state folder."
+    },
+    "presets.busy": {
+      "label": "When BUSY is on"
+    },
+    "presets.custom": {
+      "label": "When CUSTOM is on"
+    },
+    "presets.onCall": {
+      "label": "When ON CALL is on"
+    },
+    "allow.to": {
+      "label": "Always let through: recipients"
+    },
+    "allow.channels": {
+      "label": "Always let through: channels"
+    },
+    "urgent.to": {
+      "label": "Urgent only also lets through: recipients"
+    },
+    "urgent.keywords": {
+      "label": "Urgent only also lets through: keywords"
+    },
+    "packs.approvals": { "label": "Keyword pack: approvals", "help": "Words like \"approval needed\", \"blocked on you\". Matches message text only." },
+    "packs.incidents": { "label": "Keyword pack: incidents", "help": "Words like \"outage\", \"prod down\", \"sev1\". Matches message text only." },
+    "packs.meetings": { "label": "Keyword pack: meetings", "help": "Words like \"meeting starting now\". Matches message text only; no calendar is read." },
+    "autoReply.enabled": { "label": "Auto-reply while focused", "help": "Off by default: it speaks to other people for you. Once per sender per block, direct chats only." },
+    "autoReply.text": { "label": "Auto-reply text", "help": "{name}, {until}, {minutes}, {title} (only with revealTitle)." },
+    "autoReply.name": { "label": "Your name for {name}", "placeholder": "Kit" },
+    "autoReply.revealTitle": { "label": "Auto-reply may show the block title" },
+    "autoReply.except": { "label": "Never auto-reply to these sender ids", "help": "Your own ids on each channel." },
+    "timeZone": {
+      "label": "Your time zone",
+      "placeholder": "Europe/Berlin",
+      "help": "IANA name. When your day starts for the ledger, and the times agents see. Empty: the gateway's own."
+    },
+    "engagedMinutes": {
+      "label": "Answers to you come through for (minutes)",
+      "help": "After you write to an agent, its answers in that chat are not held for this long, even during focus. 0: hold them too."
+    }
+  }
+}

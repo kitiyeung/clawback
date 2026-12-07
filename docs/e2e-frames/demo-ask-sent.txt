@@ -1,0 +1,19 @@
+front:
+  f_l1       text      (19,-1) bold #FFC400FF "1 ask"
+  f_char     animation (0,0)   animation
+  f_l2       text      (19,8) small #A0A0A0FF "21 held today"
+back:
+  b_cap      text      (2,0) small #AAAAAAFF "DEMO: AFTER 25 MIN FOCUS"
+  b_pos      text      (143,0) small #AAAAAAFF "2/9"
+  b_who      text      (16,10) bold #FFFFFFFF "research"
+  b_meta     text      (68,12) small #666666FF "ASKS YOU"
+  b_trk0     rectangle (144,12)  #333333FF 2x6
+  b_icon     xpmbitmap (2,13)   xpmbitmap
+  b_thm      rectangle (144,18)  #FFFFFFFF 2x6
+  b_trk1     rectangle (144,24)  #333333FF 2x44
+  b_t0       text      (2,25) large #FFFFFFFF "Book the 3pm call with"
+  b_t1       text      (2,38) large #FFFFFFFF "Sam?"
+  b_pill     rectangle (1,54)   35x12
+  b_c0       text      (7,55) small #FFFFFFFF "Book it"
+  b_c1       text      (44,55) small #AAAAAAFF "Skip"
+  b_h0       text      (2,70) small #FFFFFFFF "Sent \"Tomorrow\" to main"

@@ -1,0 +1,26 @@
+{
+  "name": "clawback-bar-app",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Clawback, the BUSY Bar app: the debrief between focus blocks.",
+  "author": "Kit",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "node --import ./test/register.mjs --test test/*.test.mjs",
+    "build": "busy-cli build",
+    "app:install": "busy-cli app install",
+    "app:uninstall": "busy-cli app uninstall",
+    "app:run": "busy-cli app run",
+    "app:stop": "busy-cli app stop"
+  },
+  "engines": {
+    "node": ">=24 <26"
+  },
+  "devDependencies": {
+    "@busy-app/cli": "^0.6.0",
+    "typescript": "~6.0.3",
+    "vite": "8.1.6"
+  }
+}

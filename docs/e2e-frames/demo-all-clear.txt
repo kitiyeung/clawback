@@ -1,0 +1,17 @@
+front:
+  f_l1       text      (19,-1) bold #4CD964FF "All clear"
+  f_char     animation (0,0)   animation
+  f_l2       text      (19,8) small #A0A0A0FF "1h 15m today"
+back:
+  b_cap      text      (2,0) small #AAAAAAFF "DEMO: AFTER 25 MIN FOCUS"
+  b_char     animation (4,16)   animation
+  b_t0       text      (55,16) large #FFFFFFFF "All clear"
+  b_icon     xpmbitmap (42,20)   xpmbitmap
+  b_t1       text      (42,34) small #AAAAAAFF "3 BLOCKS, 1H 15M TODAY"
+  b_t2       text      (42,45) small #666666FF "NEXT: 25 MIN FOCUS"
+  b_h0       text      (2,70) small #FFFFFFFF "START"
+  b_h1       text      (28,70) small #666666FF "FOCUS"
+  b_h2       text      (58,70) small #FFFFFFFF "OK"
+  b_h3       text      (71,70) small #666666FF "LENGTH"
+  b_h4       text      (104,70) small #FFFFFFFF "BACK"
+  b_h5       text      (127,70) small #666666FF "QUIT"
