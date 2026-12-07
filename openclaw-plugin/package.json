@@ -1,6 +1,6 @@
 {
   "name": "@kitiyeung/openclaw-clawback",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "OpenClaw plugin for the BUSY Bar: agents go quiet while you focus.",
   "keywords": [
     "openclaw",

@@ -32,9 +32,13 @@ use.
 ## Plugin side
 
 - Tool `busybar_pair` with `code` and an optional `bar` address. Owner only, like the token in `busybar_status`.
+  OpenClaw asks the user to approve each call first (a `before_tool_call` approval), because a Bar found on the
+  network receives the token.
+- Each pairing writes a fresh listener token (unless `listen.token` is set) and the old one stops working, so a token
+  the previous Bar or app held is no longer valid.
 - Config `listen.publicUrl`: the address the Bar should call when it reaches the listener through a relay or a
   reverse proxy. Empty (the default) means the plugin works it out per Bar.
-- The Bar address pairing finds is kept in the plugin's state folder (`busybar/bar-address`) and watched from then on,
+- The Bar address pairing finds is kept in OpenClaw's plugin state (key `bar-address`) and watched from then on,
   also after a restart. A configured `bar.address` always wins and is never overwritten.
 - `busybar_status` says "Not paired" and how to pair while there is no Bar.
 

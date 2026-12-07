@@ -89,7 +89,7 @@ openclaw config set plugins.entries.busybar.config.autoReply '{"enabled":true,"n
 | | `busybar_rules` | `allow.*` / `urgent.*` / `packs.*` in config |
 |---|---|---|
 | Who changes it | You, at the user's request, in an owner chat | Whoever edits config |
-| Applies | Immediately, kept across restarts in the plugin's state file | After config reload / gateway restart |
+| Applies | Immediately, kept across restarts in OpenClaw's plugin state | After config reload / gateway restart |
 | Best for | Personal, changing, time-limited break-throughs | A stable baseline |
 
 `busybar_rules` parameters: `action` (`list` / `add` / `remove`); for `add`: `level`
@@ -110,8 +110,10 @@ A `to` value matches exactly, or as the part after a channel prefix (`12345` mat
   A public HTTPS relay in front of the listener also works.
 - To check an address, open it in a browser on a device on the Bar's network: the listener answers
   `GET /` with a small page saying the plugin is running. It never shows the token.
-- In a non-owner chat, `busybar_status` instead says where to read the token on the gateway
-  machine (a file in the plugin's state folder, or `listen.token` in config).
+- In a non-owner chat, `busybar_status` shows no token and no address. It says to set
+  `commands.ownerAllowFrom` and ask again in the owner's direct chat.
+- If a token may have been seen, `busybar_rotate` (owner, direct chat) replaces it: `post` for
+  scripts, `bar` for the Bar app (pair the Bar again after). A token set in config is changed there.
 - Bar app settings (Bar web page, Apps, Clawback): Listener address, Token, Who can see the
   screens, Demo mode, Chime for new questions, Character. Only the user changes these.
 
@@ -120,8 +122,8 @@ A `to` value matches exactly, or as the part after a channel prefix (`12345` mat
 `busybar_pair` (owner only) finds the Bar showing the code (the address given, the configured
 `bar.address`, else one mDNS question for `busybar-*` on the gateway's network), checks the code
 and its expiry on the Bar, and writes the listener address and token into Clawback's settings
-over the Bar's HTTP API. The Bar it finds is saved in the plugin's state folder (`busybar/bar-address`)
-and watched from then on; a configured `bar.address` always wins. Addresses from the chat must be on a
+over the Bar's HTTP API, with a fresh token unless `listen.token` is set. OpenClaw asks the user to
+approve each pairing first. The Bar it finds is saved in OpenClaw's plugin state and watched from then on; a configured `bar.address` always wins. Addresses from the chat must be on a
 local network; two devices answering with the same code stop the pairing. Details and the trust
 model: docs/pairing.md in the plugin's repository.
 
@@ -146,5 +148,5 @@ The front is always public. Private text never shows on a screen set as public.
 | No token or address shown | Not an owner chat. Set `commands.ownerAllowFrom` to the user's sender id. |
 | `busybar_rules` refuses | Same: only the owner may see or change rules. |
 | Plugin tools not in the tool list | On some OpenClaw versions plugin tools sit behind tool search: search for "busybar". |
-| Held messages not sent after a block | `releaseOnEnd` false, or a channel has no outbound adapter (item stays in the debrief). Failed sends retry while free, then at the next block's end. |
+| Held messages not sent after a block | `releaseOnEnd` false, or a channel has no outbound adapter (item stays in the debrief). Sends go through OpenClaw's durable delivery, which retries them; a message OpenClaw did not take retries while free, then at the next block's end. |
 | Health check | `GET <gateway>/busybar/health` returns `{"ok":true,"plugin":"busybar"}`. Logs: `openclaw logs`. |
