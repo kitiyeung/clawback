@@ -694,3 +694,17 @@ test("label: survives a restart; a malformed one in the file is dropped", async 
   await d.load();
   assert.deepEqual(d.label(), { text: "A very long label that ~", agent: "agent", at: 0, until: null });
 });
+
+test("adopt is true only once the state is saved, so the old copy is never deleted while the new one may be missing", async () => {
+  const from = { read: async () => ({ seq: 3, held: [] }), write: async () => {} };
+  const failing = new Store({ read: async () => undefined, write: async () => { throw new Error("disk full"); } });
+  const errors: unknown[] = [];
+  failing.onError = (err) => errors.push(err);
+  assert.equal(await failing.adopt(from), false);
+  assert.equal(errors.length, 1);
+  let saved: unknown;
+  const working = new Store({ read: async () => undefined, write: async (d) => void (saved = d) });
+  assert.equal(await working.adopt(from), true);
+  assert.equal((saved as { seq: number }).seq, 3);
+  assert.equal(await working.adopt({ read: async () => { throw new Error("no file"); }, write: async () => {} }), false);
+});

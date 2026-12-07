@@ -344,7 +344,10 @@ export class Store {
     return found;
   }
 
-  /** Takes over state saved somewhere else (the JSON file of an older version) and saves it here. */
+  /**
+   * Takes over state saved somewhere else (the JSON file of an older version) and saves it here. True only once it is
+   * saved here, so the caller never deletes the old copy while this one may be missing.
+   */
   async adopt(from: Persistence): Promise<boolean> {
     let raw: unknown;
     try {
@@ -354,9 +357,16 @@ export class Store {
     }
     this.data = sanitize(raw, this.timeZone);
     this.rollDay();
-    this.write();
+    if (!this.persistence) return false;
     await this.saving;
-    return true;
+    try {
+      this.lastWrite = performance.now();
+      await this.persistence.write(JSON.parse(JSON.stringify(this.data)) as unknown);
+      return true;
+    } catch (err) {
+      this.onError?.(err);
+      return false;
+    }
   }
 
   /**
