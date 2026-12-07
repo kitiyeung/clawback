@@ -108,6 +108,7 @@ type Caller = "bar" | "post" | null;
 
 function caller(req: IncomingMessage, token: string, postToken: string): Caller {
   const given = bearer(req);
+  // Read at each request: a rotated token works at once and the old one stops.
   // Both are always compared, so the timing doesn't say which one (if any) matched.
   const bar = matches(given, token);
   const post = matches(given, postToken);
@@ -152,7 +153,9 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown> | null 
  * `token` is the Bar's and reaches every route. `postToken` (empty: none) reaches only POST /post, POST /ask and
  * GET /ask for the asks it made itself; everything else answers it 403.
  */
-export function createListener(token: string, handlers: ListenerHandlers, log: (msg: string) => void, postToken = ""): Server {
+export function createListener(token: string | (() => string), handlers: ListenerHandlers, log: (msg: string) => void, postToken: string | (() => string) = ""): Server {
+  const barToken = typeof token === "function" ? token : () => token;
+  const scriptToken = typeof postToken === "function" ? postToken : () => postToken;
   /** Ask ids made with the post token, newest last; only these can be read back with it. Kept in memory only. */
   const postAsks = new Set<string>();
   const server = createServer((req, res) => {
@@ -161,7 +164,7 @@ export function createListener(token: string, handlers: ListenerHandlers, log: (
       if (req.method === "GET" && path === "/busybar/v1/health") return send(res, 200, { ok: true, v: 1 });
       if (req.method === "GET" && path === "/") return sendPage(res, req.headers.host ?? "");
       if (!path?.startsWith("/busybar/v1/")) return send(res, 404, { error: "not_found" });
-      const who = caller(req, token, postToken);
+      const who = caller(req, barToken(), scriptToken());
       if (who === null) return send(res, 401, { error: "unauthorized" });
       const scriptRoute =
         (req.method === "POST" && (path === "/busybar/v1/post" || path === "/busybar/v1/ask")) ||

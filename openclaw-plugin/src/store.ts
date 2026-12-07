@@ -128,6 +128,8 @@ export interface Stats {
 const MAX_HELD = 100;
 /** Open asks kept at once. Past this a new ask is refused, never an old one dropped: its asker is still waiting. */
 export const MAX_ASKS = 20;
+/** Open asks one agent session may have at once, so one session (say, one fed a hostile page) can't fill the Bar. */
+export const MAX_ASKS_PER_SESSION = 3;
 /** Items in the debrief, and how many of them are kept for held messages when there are some (asks get the rest). */
 const MAX_ITEMS = 20;
 const HELD_ROOM = 10;
@@ -538,6 +540,7 @@ export class Store {
   /** Null when MAX_ASKS are already waiting: the asker is told, instead of an older ask vanishing unanswered. */
   ask(item: Omit<Ask, "id" | "kind" | "at">): Ask | null {
     if (this.data.asks.length >= MAX_ASKS) return null;
+    if (item.sessionKey && this.data.asks.filter((a) => a.sessionKey === item.sessionKey).length >= MAX_ASKS_PER_SESSION) return null;
     const ask: Ask = { ...item, id: this.id("a"), kind: "ask", at: now() };
     this.data.asks.unshift(ask);
     if (this.data.block && this.data.block.endedAt === null) this.data.block.asks += 1;

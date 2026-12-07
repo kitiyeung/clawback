@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import entry from "../src/index.js";
+import entry, { answerEvent } from "../src/index.js";
 import { fakeDurableDelivery, fakeRuntimeState, readState, writeState } from "./fake-host.js";
 
 const BUSY_ID = "11111111-1111-1111-1111-111111111111";
@@ -43,6 +43,7 @@ async function fakeBar() {
 
 interface Harness {
   sending(event: Record<string, unknown>, ctx?: Record<string, unknown>): any;
+  hook(name: string): (event: any, ctx: any) => any;
   dispatch(event: Record<string, unknown>, ctx?: Record<string, unknown>): any;
   prompt(): any;
   tools(ctx?: Record<string, unknown>): any[];
@@ -114,6 +115,7 @@ async function harness(pluginConfig: Record<string, unknown>, stateDir?: string)
   let token: string = (pluginConfig.listen as any)?.token ?? "";
   const h: Harness = {
     sending: (event, ctx = CTX) => hooks.get("message_sending")!(event, ctx),
+    hook: (name) => hooks.get(name)!,
     dispatch: (event, ctx = {}) => hooks.get("before_dispatch")!(event, ctx),
     prompt: () => hooks.get("before_prompt_build")!({}, {}),
     tools: (ctx = TOOL_CTX) => factory!(ctx),
@@ -310,7 +312,8 @@ test("Bar app actions: answer goes back to the asking session, dismiss and next 
 
     assert.equal((await p.bar("POST", "/busybar/v1/answer", { id: merge.id, choice: 2 })).status, 404, "choice out of range");
     assert.equal((await p.bar("POST", "/busybar/v1/answer", { id: merge.id, choice: 1 })).status, 200);
-    assert.deepEqual(p.events, [{ text: 'BUSY Bar: the user answered your question "Merge #31?" with "Later".', opts: { sessionKey: TOOL_CTX.sessionKey, agentId: "main" } }]);
+    assert.deepEqual(p.events, [{ text: answerEvent("Merge #31?", "Later"), opts: { sessionKey: TOOL_CTX.sessionKey, agentId: "main" } }]);
+    assert.match(p.events[0].text, /^BUSY Bar: the user picked "Later" for your question "Merge #31\?"\. .*not as an approval/, "an answer is never an approval");
     assert.equal(p.heartbeats[0].reason, "busybar-answer");
     assert.equal(p.heartbeats[0].sessionKey, TOOL_CTX.sessionKey);
     assert.equal((await p.bar("POST", "/busybar/v1/answer", { id: merge.id, choice: 1 })).status, 404, "answered once");
@@ -378,7 +381,7 @@ test("asks at the cap: scripts get 429, the agent tool says so, and the oldest a
     for (let i = 1; i < 20; i++) assert.equal((await p.bar("POST", "/busybar/v1/ask", { text: `q${i}`, choices: ["a", "b"], from: "ci" })).status, 200);
     const refused = await p.bar("POST", "/busybar/v1/ask", { text: "q20", choices: ["a", "b"], from: "ci" });
     assert.deepEqual([refused.status, refused.json], [429, { error: "too_many_asks" }]);
-    assert.match(await p.tool("busybar_ask", { question: "One more?", choices: ["Yes", "No"] }), /Not asked: 20 questions are already waiting/);
+    assert.match(await p.tool("busybar_ask", { question: "One more?", choices: ["Yes", "No"] }), /Not asked: 20 questions in all, or 3 from this session, are already waiting/);
     assert.deepEqual((await p.bar("GET", `/busybar/v1/ask?id=${first.id}`)).json, { id: first.id, status: "waiting" });
   } finally {
     await p.stop();
@@ -421,11 +424,10 @@ test("no Bar address: nothing is held, status says how to fix it, the listener s
     assert.match(status, new RegExp(`busy-emulator allow-local ${port}\``), "the exact emulator command, with the bound port");
     const guest = await p.tool("busybar_status", {}, { ...TOOL_CTX, senderIsOwner: false });
     assert.ok(!guest.includes(TOKEN) && !guest.includes("127.0.0.1"), "only the owner sees the token and addresses");
-    assert.match(guest, /shown only in an owner chat\. To see them here, set commands\.ownerAllowFrom/, "says how to get them");
-    assert.match(guest, /plugins\.entries\.busybar\.config\.listen\.token/, "a configured token: points at the config");
+    assert.match(guest, /shown only in a direct chat with the owner\. If that is you, set commands\.ownerAllowFrom/, "says how to get them");
     const unproven = await p.tool("busybar_status", {}, { sessionKey: "agent:main:discord:group:7", agentId: "main" });
     assert.ok(!unproven.includes(TOKEN), "a sender not proven to be the owner never sees the token");
-    assert.match(unproven, /shown only in an owner chat/);
+    assert.match(unproven, /shown only in a direct chat with the owner/);
     // The owner in a group, or somewhere the plugin can't tell (#146): the token would land in a shared transcript.
     for (const sessionKey of ["agent:main:discord:group:7", "agent:main:slack:channel:c1:thread:9", "agent:main:subagent:x", undefined]) {
       const shared = await p.tool("busybar_status", {}, { sessionKey, agentId: "main", senderIsOwner: true });
@@ -464,8 +466,7 @@ test("restart: a generated token is kept, and held messages survive", async () =
     assert.match(owner, new RegExp(`Post token: ${postToken}`), "the owner sees the scripts' post token");
     const guest = await first.tool("busybar_status", {}, { ...TOOL_CTX, senderIsOwner: false });
     assert.ok(!guest.includes(token) && !guest.includes(postToken));
-    assert.ok(guest.includes(`the file ${join(first.stateDir, "busybar", "listener-token")}`), "the exact token file path");
-    assert.ok(guest.includes(`from the file ${join(first.stateDir, "busybar", "listener-post-token")}`), "the exact post token file path");
+    assert.ok(!guest.includes(first.stateDir), "a non-owner is not told where the tokens are kept");
     assert.ok(!first.logs.some((l) => l.includes(token) || l.includes(postToken)), "neither token is ever logged");
     // The post token gets past auth on post (an empty body is then a 400), but can't read the debrief.
     const port = /127\.0\.0\.1:(\d+)/.exec(owner)![1];
@@ -1019,3 +1020,80 @@ test("state from before 0.3: state.json and bar-address move into OpenClaw's plu
   }
 });
 
+
+test("security: one session can't fill the Bar with asks", async () => {
+  const p = await harness({ bar: { pollSeconds: 1 }, listen });
+  try {
+    await p.start();
+    for (let i = 0; i < 3; i++) assert.match(await p.tool("busybar_ask", { question: `q${i}?`, choices: ["Yes", "No"] }), /^Asked as a\d+/);
+    assert.match(await p.tool("busybar_ask", { question: "q3?", choices: ["Yes", "No"] }), /^Not asked: .* 3 from this session/);
+    assert.match(await p.tool("busybar_ask", { question: "other?", choices: ["Yes", "No"] }, { ...TOOL_CTX, sessionKey: "agent:ops:cron:nightly" }), /^Asked as/, "another session still can");
+  } finally {
+    await p.stop();
+  }
+});
+
+test("security: pairing and break-through rules wait for OpenClaw's approval; other tools don't", async () => {
+  const p = await harness({ bar: { pollSeconds: 1 }, listen });
+  const gate = p.hook("before_tool_call");
+  const pair = gate({ toolName: "busybar_pair", params: { code: "4K7Q9M", bar: "http://192.168.1.30" } }, {});
+  assert.equal(pair.requireApproval.title, "Pair a BUSY Bar");
+  assert.match(pair.requireApproval.description, /to http:\/\/192\.168\.1\.30, with pairing code 4K7Q9M\. Approve only if you read this code off your own Bar/);
+  assert.deepEqual(pair.requireApproval.allowedDecisions, ["allow-once", "deny"], "never allowed for good");
+  assert.match(gate({ toolName: "busybar_pair", params: { code: "4K7Q9M" } }, {}).requireApproval.description, /the Bar found on this network/);
+  const rule = gate({ toolName: "busybar_rules", params: { action: "add", level: "allow", match: "to", value: "555" } }, {});
+  assert.match(rule.requireApproval.description, /\(allow\) when to is "555"/);
+  assert.equal(gate({ toolName: "busybar_rules", params: { action: "list" } }, {}), undefined);
+  assert.equal(gate({ toolName: "busybar_ask", params: {} }, {}), undefined);
+});
+
+test("security: tokens can be replaced; each pairing gives the Bar a new token", async () => {
+  const bar = await pairingBar();
+  const p = await harness({ bar: { pollSeconds: 1 }, listen: { host: "127.0.0.1", port: 0 } });
+  try {
+    await p.start();
+    const first = /Token: (\S+)/.exec(await p.tool("busybar_status", {}))![1]!;
+    assert.match(await p.tool("busybar_pair", { code: "4K7Q9M", bar: bar.url }), /^Paired/);
+    const given = bar.puts[0].values.token;
+    assert.notEqual(given, first, "pairing sends a new token, not the old one");
+    assert.ok(given.length >= 40);
+    assert.equal((await readFile(join(p.stateDir, "busybar", "listener-token"), "utf8")).trim(), given, "kept for restarts");
+    const status = await p.tool("busybar_status", {});
+    assert.match(status, new RegExp(`Token: ${given}`));
+
+    // The post token: replaced at once, the old one refused.
+    const oldPost = /Post token: (\S+)/.exec(status)![1]!;
+    const url = /listener for the Bar app on (\S+)/.exec(p.logs.join("\n"))![1]!;
+    const post = (token: string) => fetch(`${url}/busybar/v1/post`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: '{"text":"hi"}' });
+    assert.equal((await post(oldPost)).status, 200);
+    const rotated = await p.tool("busybar_rotate", { token: "post" });
+    const newPost = /New post token: (\S+)/.exec(rotated)![1]!;
+    assert.equal((await post(oldPost)).status, 401, "the old post token stops working");
+    assert.equal((await post(newPost)).status, 200);
+
+    // The Bar token: replaced, and the Bar has to pair again.
+    assert.match(await p.tool("busybar_rotate", { token: "bar" }), /Pair the Bar again/);
+    const debrief = (token: string) => fetch(`${url}/busybar/v1/debrief`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal((await debrief(given)).status, 401, "the old Bar token stops working");
+    assert.ok(!p.logs.some((l) => l.includes(newPost) || l.includes(given)), "no token is logged");
+
+    // Only the owner, only in a direct chat.
+    assert.match(await p.tool("busybar_rotate", { token: "post" }, { ...TOOL_CTX, senderIsOwner: false }), /Only the owner/);
+    assert.match(await p.tool("busybar_rotate", { token: "post" }, { ...TOOL_CTX, sessionKey: "agent:main:telegram:group:-100" }), /Only the owner/);
+  } finally {
+    await p.stop();
+    await bar.close();
+  }
+});
+
+test("security: a token set in openclaw.json is not replaced by the plugin, and a short one is not used", async () => {
+  const p = await harness({ bar: { pollSeconds: 1 }, listen: { ...listen, postToken: "short" } });
+  try {
+    await p.start();
+    assert.match(await p.tool("busybar_rotate", { token: "bar" }), /set in openclaw\.json/);
+    assert.ok(p.logs.some((l) => /listen\.postToken is shorter than 16 characters, so it is ignored/.test(l)));
+    assert.match(await p.tool("busybar_rotate", { token: "post" }), /^New post token: /, "the short one was replaced by a generated one");
+  } finally {
+    await p.stop();
+  }
+});
