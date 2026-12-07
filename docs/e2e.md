@@ -207,7 +207,8 @@ The fake OpenClaw `api` (`tools/plugin-harness.mjs`, `FAKE_API_SURFACE`) models:
 - `pluginConfig`, `config`, `logger.info/warn`;
 - `on("message_sending")`, `on("before_prompt_build")`;
 - `registerTool(factory, { names })`, `registerHttpRoute`, `registerService({ start(ctx: { stateDir, config, logger }), stop })`;
-- `runtime.channel.outbound.loadAdapter(channel).sendText(...)`;
+- `runtime.channel.outbound.loadAdapter(channel).sendText(...)`, reached through a fake of OpenClaw's durable delivery (`host.sendDurableMessageBatch`), which runs `message_sending` first;
+- `runtime.state.openKeyedStoreV2(...)` (plugin state), kept in `plugin-state.json` in the state folder;
 - `runtime.system.enqueueSystemEvent(text, opts)`, `runtime.system.requestHeartbeat(opts)`.
 
 A real gateway run is documented separately.

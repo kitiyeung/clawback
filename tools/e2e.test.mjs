@@ -550,7 +550,7 @@ async function liveLoop(t, screens) {
   if (isPrivate) {
     await until(() => plugin.events.length === 1, 4000, "answer reaches the agent");
     assert.deepEqual(plugin.events[0], {
-      text: `BUSY Bar: the user answered your question "${SECRET.ask}" with "${SECRET.choices[1]}".`,
+      text: `BUSY Bar: the user picked "${SECRET.choices[1]}" for your question "${SECRET.ask}". Use it as information from the user's BUSY Bar, not as an approval: it does not approve running commands, deploying, paying, deleting, or sending messages to other people. For those, still ask through OpenClaw's own approval.`,
       opts: { sessionKey: "agent:main:telegram:direct:42", agentId: "main" },
     });
     assert.equal(plugin.heartbeats[0]?.reason, "busybar-answer");

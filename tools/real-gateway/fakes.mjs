@@ -130,7 +130,7 @@ function intent(u) {
   if ((m = cmd(/suggest:\s*(.+?)\s+(\d+)$/))) return { name: "busybar_suggest_block", args: { title: m[1], minutes: Number(m[2]) } };
   if ((m = cmd(/notify:\s*(.+)$/))) return { name: "message", args: { action: "send", channel: "telegram", target: "4242", message: m[1] } };
   if ((m = cmd(/say:\s*(.+)$/))) return { text: m[1] };
-  if (/BUSY Bar: the user answered/.test(u)) return { text: `Thanks, going with "${/with "([^"]+)"/.exec(u)?.[1] ?? "?"}".` };
+  if (/BUSY Bar: the user picked/.test(u)) return { text: `Thanks, going with "${/picked "([^"]+)"/.exec(u)?.[1] ?? "?"}".` };
   return { text: `ok (${u.slice(-80).replace(/\s+/g, " ")})` };
 }
 // A Workboard worker (started by Start or dispatch): the prompt carries "Card id:" and "Claim token:". The script
@@ -168,8 +168,8 @@ function plan(messages, tools) {
   const turn = messages.slice(turnStart(messages));
   const results = turn.filter((m) => m.role === "tool");
   const all = turn.filter((m) => m.role === "user").map(textOf).join("\n");
-  const answered = /BUSY Bar: the user answered your question \\?"([^"\\]+)\\?" with \\?"([^"\\]+)/.exec(all);
-  const want = answered ? { text: `Thanks, going with "${answered[2]}" on "${answered[1]}".` } : intent(lastUserText(messages));
+  const answered = /BUSY Bar: the user picked \\?"([^"\\]+)\\?" for your question \\?"([^"\\]+)/.exec(all);
+  const want = answered ? { text: `Thanks, going with "${answered[1]}" on "${answered[2]}".` } : intent(lastUserText(messages));
   if (want.text) return { text: want.text };
   const direct = tools.includes(want.name);
   const steps = direct ? 1 : 2;

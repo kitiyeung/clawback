@@ -15,9 +15,9 @@ the Bar app only needs to reach the plugin's listener.
 | Bar watcher | A background service reads `GET /api/busy/snapshot` on the Bar every few seconds and tells free, BUSY, CUSTOM and ON CALL apart. |
 | Agents go quiet | `message_sending` holds agent messages during focus, per preset. A failed read mid-block keeps holding as last seen, until the block's last known end plus 3 minutes; past that the block is closed and what it held is released. With no block running, an unreadable Bar holds nothing. At most 100 undelivered messages are held: once that many are waiting, the next one goes out right away and a warning is logged, so none is dropped. |
 | Presets | BUSY = Deep work (only your allow list gets through). CUSTOM = Urgent only (also urgent recipients and keywords). ON CALL = Deep work. Each can be set to `deep_work`, `urgent_only` or `off`. |
-| Release | When the block ends, held messages are sent through each channel's own outbound adapter. A send that fails is retried while you're free (after 2, 4, 8 and 16 polls), then at the next block's end. A block that ends while the gateway is down is closed and released on the first reading after it starts. |
+| Release | When the block ends, held messages go to OpenClaw's durable outbound delivery, which runs the channel's adapter and retries a failed send from its own queue. Only a message OpenClaw did not take (for example, a channel with no adapter) stays in the debrief; it is tried again while you're free (after 2, 4, 8 and 16 polls), then at the next block's end. A block that ends while the gateway is down is closed and released on the first reading after it starts. |
 | Focus context | `before_prompt_build` tells agents you're focused and until when, so they batch. |
-| Tools | `busybar_post` (leave a note for the debrief), `busybar_ask` (a question with 2 to 4 choices; the answer comes back as a system event), `busybar_suggest_block` (next block, one press on the Bar; its title stays private), `busybar_label` (set, show or clear a short PUBLIC "now working on" line for the front of the Bar, at most 24 ASCII characters, optionally for N minutes; owner only, see below), `busybar_rules` (list, add or remove break-through rules at the user's request: allow or urgent, by recipient, channel, agent or keyword; kept across restarts, merged with the config, owner only), `busybar_status` (state, ledger, and for the owner the listener address, the Bar's token and the scripts' post token). |
+| Tools | `busybar_post` (leave a note for the debrief), `busybar_ask` (a question with 2 to 4 choices for the next break; the answer comes back as a system event, as information and never as an approval), `busybar_suggest_block` (next block, one press on the Bar; its title stays private), `busybar_label` (set, show or clear a short PUBLIC "now working on" line for the front of the Bar, at most 24 ASCII characters, optionally for N minutes; owner only, see below), `busybar_rules` (list, add or remove break-through rules at the user's request: allow or urgent, by recipient, channel, agent or keyword; kept across restarts, merged with the config, owner only), `busybar_status` (state, ledger, and for the owner the listener address, the Bar's token and the scripts' post token), `busybar_rotate` (replace the post token or the Bar's token; owner only, direct chat), `busybar_pair` (pair a Bar that shows a code; owner only). |
 | Auto-reply (off by default) | When someone writes to you directly during focus and an agent answers, the answer is held and a short reply goes out instead, once per sender per block: "Focused until 10:25. I'll pass this on after." The held answer goes out when the block ends. Never in groups, never while free, never to senders in `autoReply.except`, and the block title only if you allow it. It observes `before_dispatch` (never claims the message, so the agent still runs) and swaps the text in `message_sending`. |
 | Focus stats | The debrief's ledger adds `streak_days` (days in a row with a block), `week_min` and `week_blocks` (last 7 days), and marks held items already sent with `released: true`; they stay in the debrief so you see what was held. A block that happened counts at least 1 minute. |
 | HTTP for scripts | `POST /busybar/v1/post`, `POST /busybar/v1/ask` and `GET /busybar/v1/ask?id=` on the listener, with its post-only token (`listen.postToken`; it can do nothing else): cron jobs, CI and agent hooks outside OpenClaw leave notes and questions in the same debrief. Never pushed, never breaks through focus. See the [main README](https://github.com/kitiyeung/clawback/blob/main/README.md). |
@@ -42,7 +42,7 @@ Or the packed plugin from the repo's Releases page (or `npm pack` in a clone), o
 from a clone of [the repo](https://github.com/kitiyeung/clawback):
 
 ```sh
-openclaw plugins install ./kitiyeung-openclaw-clawback-0.2.0.tgz --accept-capabilities --force
+openclaw plugins install ./kitiyeung-openclaw-clawback-0.3.0.tgz --accept-capabilities --force
 openclaw plugins install --link ./openclaw-plugin --accept-capabilities --force
 ```
 
@@ -80,9 +80,7 @@ openclaw config set commands.ownerAllowFrom '["telegram:<your id>"]' --strict-js
 ```
 
 Without `commands.ownerAllowFrom`, even the only allowed user is not the owner, and
-`busybar_status` says how to get the details instead (set it, or read the token on the
-gateway machine from `<plugin state folder>/busybar/listener-token`, whose exact path
-it prints).
+`busybar_status` says how to set it and ask again. It does not say where the tokens are kept.
 
 Finally ask an agent for `busybar_status`. On some OpenClaw versions plugin tools are
 not in the agent's direct tool list but behind tool search, so the agent may need to
@@ -102,8 +100,8 @@ listener answers `GET /` with a small page saying the plugin is running and how 
 connect. The page never shows the token.
 
 Settings are checked at start, with one clear warning each: a Bar address without
-`http://` is fixed, one that isn't an http(s) address is ignored, a short listener
-token and a loopback-only listener are flagged, and a port in use doesn't stop the
+`http://` is fixed, one that isn't an http(s) address is ignored, a listener token
+shorter than 16 characters is ignored (a generated one is used), a loopback-only listener is flagged, and a port in use doesn't stop the
 plugin (holding still works). A Bar that can't be read is logged once, with the likely
 fix (unreachable, locked API needing `bar.token`, or not a Bar at that address), and
 "Bar reachable again" when it is.
@@ -131,8 +129,8 @@ plugin is installed, remove that copy: a workspace skill with the same name over
 | `bar.token` | empty | Only if the Bar's HTTP API is locked (sent as `X-API-Token`). |
 | `bar.pollSeconds` | 10 | How often the Bar is read. |
 | `listen.host` / `listen.port` | `0.0.0.0` / 18790 | Where the listener for the Bar app binds. |
-| `listen.token` | empty | The Bar app's token: every listener route. Empty: generated once and kept in the plugin's state folder. |
-| `listen.postToken` | empty | For scripts, CI and hooks: only post, ask and the answers to its own asks. Empty: generated once and kept in the plugin's state folder (`listener-post-token`). |
+| `listen.token` | empty | The Bar app's token: every listener route. Empty: generated and kept in the plugin's state folder; each pairing and `busybar_rotate` replace it. At least 16 characters; a shorter one is ignored with a warning. |
+| `listen.postToken` | empty | For scripts, CI and hooks: only post, ask and the answers to its own asks. Empty: generated and kept in the plugin's state folder (`listener-post-token`); `busybar_rotate` replaces it. At least 16 characters. |
 | `presets.busy` / `custom` / `onCall` | `deep_work` / `urgent_only` / `deep_work` | What each focus mode means. |
 | `allow.to` / `allow.channels` | empty | Always let through: what you told an agent to allow. |
 | `urgent.to` / `urgent.keywords` | empty / urgent, asap, emergency, blocked, approval needed | Also let through in Urgent only. Keywords match whole words or phrases, case-insensitive ("blocked" does not match "unblocked"). Words can't read negations: "not urgent", "nothing urgent" and "non-urgent" still contain "urgent" and break through. |
