@@ -45,7 +45,7 @@
     "openclaw": ">=2026.11.4"
   },
   "devDependencies": {
-    "openclaw": "2026.11.4",
+    "openclaw": "2026.12.4",
     "typescript": "~6.0.3"
   },
   "openclaw": {
