@@ -1,5 +1,6 @@
 // What the plugin remembers: held messages, open questions, the suggested next block, and today's ledger.
-// Kept in one small JSON file in the plugin's state folder, so a gateway restart loses nothing.
+// Kept as one record in OpenClaw's plugin state (api.runtime.state, SQLite in the state folder), so a gateway restart
+// loses nothing and OpenClaw's backups include it. Tests and the one-time move from older versions use a JSON file.
 import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { BarState } from "./bar.js";
@@ -18,9 +19,9 @@ export interface Held {
   text: string;
   /** Attachments (OpenClaw's metadata.mediaUrls), sent with the text on release. */
   media?: string[];
-  /** Attachments already sent one by one, so a retry doesn't send them twice. */
+  /** Set by versions before 0.3, which sent attachments themselves; read only. */
   mediaSent?: number;
-  /** The channel can't send attachments: never released, the user opens it on the phone. */
+  /** Set by versions before 0.3 for a channel that couldn't send the attachments; read only. */
   phone?: boolean;
   at: number;
   /** Sent where it was headed after the block. */
@@ -127,6 +128,8 @@ export interface Stats {
 const MAX_HELD = 100;
 /** Open asks kept at once. Past this a new ask is refused, never an old one dropped: its asker is still waiting. */
 export const MAX_ASKS = 20;
+/** Open asks one agent session may have at once, so one session (say, one fed a hostile page) can't fill the Bar. */
+export const MAX_ASKS_PER_SESSION = 3;
 /** Items in the debrief, and how many of them are kept for held messages when there are some (asks get the rest). */
 const MAX_ITEMS = 20;
 const HELD_ROOM = 10;
@@ -280,18 +283,40 @@ export function choiceProblem(choices: readonly string[]): string | null {
   return null;
 }
 
+/** Where the state is kept: one JSON-shaped value, read once at start and replaced on each save. */
+export interface Persistence {
+  read(): Promise<unknown>;
+  write(data: unknown): Promise<void>;
+}
+
+/** A JSON file, written atomically and readable by the gateway's user only (tests; state from before 0.3). */
+export function filePersistence(file: string): Persistence {
+  return {
+    async read() {
+      return JSON.parse(await readFile(file, "utf8")) as unknown;
+    },
+    async write(data) {
+      await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+      await writeFile(`${file}.tmp`, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
+      await rename(`${file}.tmp`, file);
+    },
+  };
+}
+
 export class Store {
   private data: Data;
+  private persistence: Persistence | null;
   private saving: Promise<void> = Promise.resolve();
   /** A coalesced write waiting to run, and when (performance.now()) the last write ran. */
   private pending: ReturnType<typeof setTimeout> | null = null;
   private lastWrite = -Infinity;
 
-  /** `timeZone`: IANA zone for the ledger's day, empty for the gateway's own. */
+  /** `where`: a Persistence, a JSON file path, or null to keep nothing. `timeZone`: the ledger's IANA zone, empty for the gateway's own. */
   constructor(
-    private file: string | null,
+    where: Persistence | string | null,
     private timeZone = "",
   ) {
+    this.persistence = typeof where === "string" ? filePersistence(where) : where;
     this.data = empty(timeZone);
   }
 
@@ -300,18 +325,48 @@ export class Store {
   }
 
   /** Sets where the state is kept; call load() after. */
-  open(file: string): void {
-    this.file = file;
+  open(where: Persistence | string): void {
+    this.persistence = typeof where === "string" ? filePersistence(where) : where;
   }
 
-  async load(): Promise<void> {
-    if (!this.file) return;
+  /** Reads the saved state. A missing, corrupt or unreadable record starts empty; false when there was nothing saved. */
+  async load(): Promise<boolean> {
+    if (!this.persistence) return false;
+    let found = false;
     try {
-      this.data = sanitize(JSON.parse(await readFile(this.file, "utf8")), this.timeZone);
+      const raw = await this.persistence.read();
+      found = raw !== undefined && raw !== null;
+      this.data = sanitize(raw, this.timeZone);
     } catch {
       this.data = empty(this.timeZone);
     }
     this.rollDay();
+    return found;
+  }
+
+  /**
+   * Takes over state saved somewhere else (the JSON file of an older version) and saves it here. True only once it is
+   * saved here, so the caller never deletes the old copy while this one may be missing.
+   */
+  async adopt(from: Persistence): Promise<boolean> {
+    let raw: unknown;
+    try {
+      raw = await from.read();
+    } catch {
+      return false;
+    }
+    this.data = sanitize(raw, this.timeZone);
+    this.rollDay();
+    if (!this.persistence) return false;
+    await this.saving;
+    try {
+      this.lastWrite = performance.now();
+      await this.persistence.write(JSON.parse(JSON.stringify(this.data)) as unknown);
+      return true;
+    } catch (err) {
+      this.onError?.(err);
+      return false;
+    }
   }
 
   /**
@@ -319,7 +374,7 @@ export class Store {
    * one write, not one each. flush() writes anything pending right away.
    */
   private save(): void {
-    if (!this.file || this.pending !== null) return;
+    if (!this.persistence || this.pending !== null) return;
     const wait = this.lastWrite + SAVE_EVERY_MS - performance.now();
     if (wait <= 0) return this.write();
     this.pending = setTimeout(() => {
@@ -330,19 +385,16 @@ export class Store {
   }
 
   private write(): void {
-    if (!this.file) return;
+    const persistence = this.persistence;
+    if (!persistence) return;
     this.lastWrite = performance.now();
-    const file = this.file;
-    const text = JSON.stringify(this.data);
-    this.saving = this.saving
-      .then(async () => {
-        await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-        // Held messages are private: readable by the gateway's user only.
-        await writeFile(`${file}.tmp`, text, { encoding: "utf8", mode: 0o600 });
-        await rename(`${file}.tmp`, file);
-      })
-      .catch(() => undefined);
+    // A copy, so later changes don't leak into a write that is still queued.
+    const snapshot = JSON.parse(JSON.stringify(this.data)) as unknown;
+    this.saving = this.saving.then(() => persistence.write(snapshot)).catch((err: unknown) => this.onError?.(err));
   }
+
+  /** Told when a save fails (the plugin logs it); the next change tries again. */
+  onError?: (err: unknown) => void;
 
   /** Writes anything pending now and waits for it (tests, shutdown). */
   flush(): Promise<void> {
@@ -498,6 +550,7 @@ export class Store {
   /** Null when MAX_ASKS are already waiting: the asker is told, instead of an older ask vanishing unanswered. */
   ask(item: Omit<Ask, "id" | "kind" | "at">): Ask | null {
     if (this.data.asks.length >= MAX_ASKS) return null;
+    if (item.sessionKey && this.data.asks.filter((a) => a.sessionKey === item.sessionKey).length >= MAX_ASKS_PER_SESSION) return null;
     const ask: Ask = { ...item, id: this.id("a"), kind: "ask", at: now() };
     this.data.asks.unshift(ask);
     if (this.data.block && this.data.block.endedAt === null) this.data.block.asks += 1;
@@ -630,25 +683,7 @@ export class Store {
     }
   }
 
-  /** Records attachments sent so far, one by one. */
-  markMediaSent(id: string, n: number): void {
-    const held = this.data.held.find((h) => h.id === id);
-    if (held) {
-      held.mediaSent = n;
-      this.save();
-    }
-  }
-
-  /** The channel can't send this item's attachments: it stays unreleased and the debrief says to open it on the phone. */
-  markPhone(id: string): void {
-    const held = this.data.held.find((h) => h.id === id);
-    if (held && !held.phone) {
-      held.phone = true;
-      this.save();
-    }
-  }
-
-  /** Records a failed release, for the retry backoff. */
+  /** Records that OpenClaw did not take a release, for the retry backoff. */
   markFailed(id: string): void {
     const held = this.data.held.find((h) => h.id === id);
     if (held) {
@@ -687,12 +722,11 @@ export class Store {
       if (items.length >= MAX_ITEMS) break;
       if (h.dismissed) continue;
       const n = h.media?.length ?? 0;
-      // Attachments can't be drawn on the Bar: the line says they are there, and where to see them when they can't be sent.
-      const note = n ? `[${n} attachment${n > 1 ? "s" : ""}${h.phone ? ", open on phone" : ""}]` : "";
+      // Attachments can't be drawn on the Bar: the line says they are there.
+      const note = n ? `[${n} attachment${n > 1 ? "s" : ""}]` : "";
       const text = note ? [ascii(h.text, 119 - note.length), note].filter(Boolean).join(" ") : ascii(h.text, 120);
       const item: Record<string, unknown> = { id: h.id, kind: "held", agent: ascii(h.agent, 16), channel: ascii(h.channel, 16), text, at: h.at };
       if (n) item.media = n;
-      if (h.phone) item.phone = true;
       // Already sent where it was headed (notes to the debrief are never "delivered", so they carry no flag).
       if (h.released && h.channel !== "debrief") item.released = true;
       items.push(item);

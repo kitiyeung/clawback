@@ -6,6 +6,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import entry, { isDeliveryFallback } from "../src/index.js";
+import { fakeDurableDelivery, fakeRuntimeState } from "./fake-host.js";
 import { Store } from "../src/store.js";
 
 const BUSY_ID = "11111111-1111-1111-1111-111111111111";
@@ -49,6 +50,7 @@ async function start(extra: Record<string, unknown> = {}, system: Record<string,
     registerService: (s: any) => (service = s),
     runtime: {
       channel: { outbound: { loadAdapter: async () => ({ sendText: async (ctx: any) => sent.push(ctx) }) } },
+      state: fakeRuntimeState(() => stateDir),
       system: {
         enqueueSystemEvent: (text: string, opts: any) => calls.push({ name: "event", opts: { text, ...opts } }),
         requestHeartbeat: (opts: any) => calls.push({ name: "requestHeartbeat", opts }),
@@ -57,7 +59,9 @@ async function start(extra: Record<string, unknown> = {}, system: Record<string,
     },
   };
   (entry as any).register(api);
-  await service.start({ stateDir: await mkdtemp(join(tmpdir(), "busybar-")), config: {}, logger: api.logger });
+  fakeDurableDelivery(api, hooks);
+  const stateDir = await mkdtemp(join(tmpdir(), "busybar-"));
+  await service.start({ stateDir, config: {}, logger: api.logger });
   const listenUrl = /listener for the Bar app on (\S+)/.exec(logs.join("\n"))?.[1] ?? "";
   const focus = async () => {
     bar.set({ type: "SIMPLE", card_id: BUSY_ID, time_left_ms: 1_500_000, is_paused: false, busy_bar_settings: { theme: "busy" } });

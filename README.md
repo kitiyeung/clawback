@@ -168,7 +168,7 @@ They can run anywhere, as long as each can reach the other over the network.
    Then install the file:
 
    ```sh
-   openclaw plugins install ./kitiyeung-openclaw-clawback-0.2.0.tgz --accept-capabilities --force
+   openclaw plugins install ./kitiyeung-openclaw-clawback-0.3.0.tgz --accept-capabilities --force
    ```
 
    Either way, enable it:
@@ -242,8 +242,16 @@ setting: the Bar's address in the plugin, and the listener address in the app.
 - **The listener speaks plain HTTP,** so the token and the held messages cross your
   network unencrypted. Keep the listener on a network you trust (your home or office
   LAN), or put an HTTPS relay in front of it when the Bar has to reach it across the
-  internet. Anyone who can read that traffic can read what was held; the token only
-  stops others from asking.
+  internet (set `listen.publicUrl` to the relay's address so pairing gives the Bar
+  that address). Anyone who can read that traffic can read what was held; the token only
+  stops others from asking. If a token may have been seen, ask an agent in your owner
+  chat for `busybar_rotate`: it replaces the post token or the Bar's token at once.
+  Each pairing also gives the Bar a fresh token.
+- **An answer on the Bar is information, not an approval.** The agent gets your choice
+  with a note that it does not approve commands, deploys, payments, deletions or
+  messages to other people. For those, OpenClaw's own approval still asks you. Pairing a
+  Bar the plugin found on the network and adding a break-through rule also ask for
+  OpenClaw's approval first.
 
 ## Pipe in scripts, CI and agent hooks
 
@@ -287,10 +295,10 @@ curl -s -H "Authorization: Bearer $CLAWBACK_TOKEN" -H 'content-type: application
 
 ```sh
 id=$(curl -s -H "Authorization: Bearer $CLAWBACK_TOKEN" -H 'content-type: application/json' \
-  -d '{"text":"Deploy v2 to production?","choices":["Deploy","Hold"],"from":"deploy"}' \
+  -d '{"text":"Rerun the flaky test job tonight?","choices":["Rerun","Skip"],"from":"ci"}' \
   "$CLAWBACK_URL/busybar/v1/ask" | sed -E 's/.*"id":"([^"]+)".*/\1/')
 until curl -s -H "Authorization: Bearer $CLAWBACK_TOKEN" "$CLAWBACK_URL/busybar/v1/ask?id=$id" \
-  | grep -q '"answer":"Deploy"'; do sleep 60; done   # also stop on "dismissed" in real use
+  | grep -q '"answer":"Rerun"'; do sleep 60; done   # also stop on "dismissed" in real use
 ```
 
 **cron**, a note when a nightly job fails:
@@ -347,13 +355,13 @@ Private text never shows on a screen set as public. The front is always public.
   number). It sends nothing about the Bar, its screens or your other apps.
 - **The plugin** reads the Bar's focus state (timer, profile and theme) from the
   Bar's local API and nothing else. Held messages, open questions and the ledger
-  are kept in a small file in the plugin's state folder on the gateway machine. The
+  are kept in OpenClaw's plugin state on the gateway machine (its own database, which
+  OpenClaw's backups include). The
   plugin sends nothing to us or to any third party; held messages go out only
   through the channels your agents were already using.
 - The token is stored in the Bar's app settings as a sensitive field.
 
-Known limit: the plugin holds what agents send, not messages people send you
-directly.
+The plugin holds only what agents send. It never touches messages that people send you.
 
 ## Repo layout
 

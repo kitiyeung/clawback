@@ -48,12 +48,14 @@ Everything binds to `127.0.0.1` on port 0, so tests run anywhere and in parallel
 - A new day resets the ledger and drops what was already sent, keeping unsent messages, asks and the suggestion. A block across midnight counts on the day it ends.
 - Blocks count held messages and asks only while running; ending twice counts once; focus minutes add up.
 - Answer, dismiss and accept-next only act on known ids and valid choices; an accepted title names the next block once.
-- State survives a restart, a missing or corrupt file starts empty, and a file from yesterday loads with the day rolled over.
+- State survives a restart (OpenClaw's plugin state, faked in `test/fake-host.ts`), missing or corrupt state starts empty, state from yesterday loads with the day rolled over, and an old `state.json` and `bar-address` file move into plugin state once.
+- At most 3 open asks per session; a Bar answer reaches the agent marked as information, not an approval.
 
 **Plugin flow** (`test/plugin.test.ts`, `test/flow.test.ts`)
 - BUSY, CUSTOM and ON CALL end to end, including the focus context in the prompt and `busybar_status`.
 - A Bar that drops out mid-block holds nothing while unknown and doesn't end or split the block.
-- Release keeps thread and reply ids; unknown channels and failed sends stay in the debrief and are retried after the next block; debrief notes are never sent.
+- Release hands each held message to OpenClaw's durable delivery (faked in `test/fake-host.ts`) and keeps thread and reply ids; a message OpenClaw did not take stays in the debrief and is tried again; a send OpenClaw took and then failed is its queue's to retry; debrief notes are never sent.
+- `busybar_pair` and `busybar_rules add` ask for OpenClaw's approval; `busybar_rotate` replaces a token and the old one stops working at once; a config token under 16 characters is ignored.
 - An answer goes back to the asking session as a system event with a heartbeat; an ask with no session still clears.
 - `releaseOnEnd` and `focusContext` switched off; no Bar address; the token shown only to the owner; a generated token and held messages survive a restart.
 

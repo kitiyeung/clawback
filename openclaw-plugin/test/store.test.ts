@@ -373,27 +373,20 @@ test("persistence: a file from yesterday loads with the day rolled over", async 
   assert.deepEqual(debrief(b).items.map((i) => i.text), ["pending"]);
 });
 
-test("attachments (#112): kept with the held item, shown as a count, flagged for the phone; old files still load", async () => {
+test("attachments (#112): kept with the held item and shown as a count; old files still load", async () => {
   const file = join(await mkdtemp(join(tmpdir(), "busybar-store-")), "state.json");
   const a = new Store(file);
-  const pic = a.hold({ ...msg(""), media: ["file:///a.png"] });
-  const two = a.hold({ ...msg("x".repeat(200)), media: ["file:///a.png", "file:///b.pdf"] });
-  a.markMediaSent(two.id, 1);
-  a.markPhone(pic.id);
-  a.markPhone(pic.id);
-  a.markMediaSent("h999", 1);
-  a.markPhone("h999");
+  a.hold({ ...msg(""), media: ["file:///a.png"] });
+  a.hold({ ...msg("x".repeat(200)), media: ["file:///a.png", "file:///b.pdf"] });
   const items = debrief(a).items as (Doc["items"][number] & { media?: number; phone?: boolean })[];
   assert.equal(items[0]!.text.length, 120);
   assert.match(items[0]!.text, /^x+~ \[2 attachments\]$/);
   assert.equal(items[0]!.media, 2);
-  assert.equal(items[0]!.phone, undefined);
-  assert.equal(items[1]!.text, "[1 attachment, open on phone]");
-  assert.equal(items[1]!.phone, true);
+  assert.equal(items[1]!.text, "[1 attachment]");
+  assert.equal(items[1]!.phone, undefined);
   assert.equal(items[1]!.released, undefined, "never counted as sent");
   await a.flush();
   const raw = JSON.parse(await readFile(file, "utf8"));
-  assert.equal(raw.held[0].mediaSent, 1);
   // A file from before #112 (no media) and a hand-edited one with junk media both load.
   raw.held.push({ id: "h7", kind: "held", agent: "main", channel: "telegram", to: "t", text: "old", at: 1, released: false });
   raw.held[0].media = ["file:///a.png", 3, ""];
@@ -700,4 +693,18 @@ test("label: survives a restart; a malformed one in the file is dropped", async 
   const d = new Store(file);
   await d.load();
   assert.deepEqual(d.label(), { text: "A very long label that ~", agent: "agent", at: 0, until: null });
+});
+
+test("adopt is true only once the state is saved, so the old copy is never deleted while the new one may be missing", async () => {
+  const from = { read: async () => ({ seq: 3, held: [] }), write: async () => {} };
+  const failing = new Store({ read: async () => undefined, write: async () => { throw new Error("disk full"); } });
+  const errors: unknown[] = [];
+  failing.onError = (err) => errors.push(err);
+  assert.equal(await failing.adopt(from), false);
+  assert.equal(errors.length, 1);
+  let saved: unknown;
+  const working = new Store({ read: async () => undefined, write: async (d) => void (saved = d) });
+  assert.equal(await working.adopt(from), true);
+  assert.equal((saved as { seq: number }).seq, 3);
+  assert.equal(await working.adopt({ read: async () => { throw new Error("no file"); }, write: async () => {} }), false);
 });

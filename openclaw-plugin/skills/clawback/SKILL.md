@@ -17,7 +17,8 @@ Ground rules:
   Ask the user instead of guessing.
 - If you can run shell commands on the gateway host, run the `openclaw ...` commands yourself;
   otherwise give the user the exact commands.
-- `busybar_rules`, `busybar_status` show private details only in an **owner chat**.
+- `busybar_rules`, `busybar_status` show private details only in an **owner chat**. `busybar_rotate`
+  (replace a token that may have been seen) works only in the owner's direct chat.
 
 ## 1. Install (once)
 
@@ -110,8 +111,11 @@ All under `plugins.entries.busybar.config.` (details in `{baseDir}/reference.md`
 
 - When the user is focused, your sends are held. **Batch**: one update, not several.
 - Something that can wait: `busybar_post` (one short note for the debrief, max 300 chars).
-- A decision: `busybar_ask` with a question (max 120 chars) and 2-4 choices of max 16 chars each. The answer
-  returns to your session as a system event at their next break.
+- A decision that can wait: `busybar_ask` with a question (max 120 chars) and 2-4 choices of max 16 chars each. The answer
+  returns to your session as a system event at their next break. At most 3 open questions per session.
+- The answer is information from the user, **never an approval**. Do not use `busybar_ask` to approve
+  commands, deploys, payments, deletions or messages to other people: OpenClaw's own approval does that.
+  A decision you need now goes through `ask_user`, not the Bar.
 - Suggest what to focus on next: `busybar_suggest_block` with a title (max 40 chars) and 5-180
   minutes. The user starts it with one press.
 - Never try to get around a hold (other channels, rewording to hit keywords, asking for rules

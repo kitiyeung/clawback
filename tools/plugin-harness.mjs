@@ -1,7 +1,7 @@
 // Loads the BUILT OpenClaw plugin (openclaw-plugin/dist/index.js) with a fake OpenClaw `api`, so the e2e tests run
 // the real hooks, tools, service and listener in-process. The fake models only what the plugin touches; every surface
 // is listed in FAKE_API_SURFACE so it can be checked against a real gateway.
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,7 +13,8 @@ export const FAKE_API_SURFACE = {
   methods: ["api.on(hookName, handler)", "api.registerTool(factory, { names })", "api.registerHttpRoute({ path, auth, match, handler })", "api.registerService({ id, start(ctx), stop() })"],
   hooks: ["message_sending (event: { to, content, threadId?, replyToId? }, ctx: { channelId, accountId, sessionKey }) -> { cancel, cancelReason } | undefined", "before_prompt_build () -> { prependContext } | undefined"],
   runtime: [
-    "api.runtime.channel.outbound.loadAdapter(channel) -> { sendText({ cfg, to, text, accountId, threadId, replyToId, sessionKey }) } | undefined",
+    "sendDurableMessageBatch({ cfg, channel, to, accountId, threadId, replyToId, payloads, session }) from openclaw/plugin-sdk/channel-outbound (replaced through the module's `host` export)",
+    "api.runtime.state.openKeyedStoreV2({ namespace, maxEntries, overflowPolicy }) -> { lookup(key), register(key, value) }",
     "api.runtime.system.enqueueSystemEvent(text, { sessionKey, agentId })",
     "api.runtime.system.requestHeartbeat({ source, intent, reason, sessionKey, agentId })",
   ],
@@ -31,7 +32,8 @@ export const PLUGIN_DIST = join(REPO, "openclaw-plugin", "dist", "index.js");
  * @param {string[]} [o.channels] channels with an outbound adapter (default telegram, slack)
  */
 export async function loadPlugin(pluginConfig, { stateDir, channels = ["telegram", "slack"] } = {}) {
-  const entry = (await import(pathToFileURL(PLUGIN_DIST).href)).default;
+  const mod = await import(pathToFileURL(PLUGIN_DIST).href);
+  const entry = mod.default;
   const hooks = new Map();
   const routes = [];
   let factory = null;
@@ -50,9 +52,15 @@ export async function loadPlugin(pluginConfig, { stateDir, channels = ["telegram
     registerHttpRoute: (route) => routes.push(route),
     registerService: (s) => (service = s),
     runtime: {
-      channel: {
-        outbound: {
-          loadAdapter: async (channel) => (adapters.has(channel) ? { sendText: async (ctx) => void sent.push({ channel, ...ctx }) } : undefined),
+      // Plugin state as rows in one JSON file in the state folder, so a restart with the same folder finds them.
+      state: {
+        openKeyedStoreV2: () => {
+          const file = () => join(dir, "plugin-state.json");
+          const rows = async () => JSON.parse(await readFile(file(), "utf8").catch(() => "{}"));
+          return {
+            lookup: async (key) => (await rows())[key],
+            register: async (key, value) => writeFile(file(), JSON.stringify({ ...(await rows()), [key]: value })),
+          };
         },
       },
       system: {
@@ -62,6 +70,15 @@ export async function loadPlugin(pluginConfig, { stateDir, channels = ["telegram
     },
   };
   entry.register(api);
+  // OpenClaw's durable delivery: it runs message_sending (the plugin's own hook too), then the channel.
+  mod.host.sendDurableMessageBatch = async (p) => {
+    const text = p.payloads[0].text;
+    const hooked = hooks.get("message_sending")?.({ to: p.to, content: text }, { channelId: p.channel, accountId: p.accountId, sessionKey: p.session?.key });
+    if (hooked?.cancel) return { status: "suppressed", results: [], receipt: {}, reason: "cancelled_by_message_sending_hook" };
+    if (!adapters.has(p.channel)) return { status: "failed", stage: "queue", error: new Error(`no outbound adapter for ${p.channel}`) };
+    sent.push({ channel: p.channel, cfg: p.cfg, to: p.to, text, accountId: p.accountId ?? null, threadId: p.threadId, replyToId: p.replyToId, sessionKey: p.session?.key });
+    return { status: "sent", results: [], receipt: {} };
+  };
   const dir = stateDir ?? (await mkdtemp(join(tmpdir(), "busybar-e2e-")));
   const p = {
     api,

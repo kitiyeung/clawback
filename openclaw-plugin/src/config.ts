@@ -85,6 +85,9 @@ function validTimeZone(zone: string): boolean {
   }
 }
 
+/** Shortest listener token used from the config. */
+export const MIN_TOKEN = 16;
+
 const PRESETS: readonly Preset[] = ["deep_work", "urgent_only", "off"];
 
 function obj(value: unknown): Record<string, unknown> {
@@ -130,11 +133,14 @@ export function checkConfig(raw: unknown): { config: BusybarConfig; warnings: st
   }
   const config = { ...baseConfig(o), timeZone };
   config.bar.address = checkAddress(config.bar.address, warnings);
-  if (config.listen.token && config.listen.token.length < 16) {
-    warnings.push("listen.token is shorter than 16 characters; anyone on the network could guess it. Leave it empty to get a generated one.");
+  // A short token could be guessed by anyone on the network, so it is not used: a generated one takes its place.
+  if (config.listen.token && config.listen.token.length < MIN_TOKEN) {
+    warnings.push(`listen.token is shorter than ${MIN_TOKEN} characters, so it is ignored and a generated token is used. Leave it empty, or set a longer one.`);
+    config.listen.token = "";
   }
-  if (config.listen.postToken && config.listen.postToken.length < 16) {
-    warnings.push("listen.postToken is shorter than 16 characters; anyone on the network could guess it. Leave it empty to get a generated one.");
+  if (config.listen.postToken && config.listen.postToken.length < MIN_TOKEN) {
+    warnings.push(`listen.postToken is shorter than ${MIN_TOKEN} characters, so it is ignored and a generated token is used. Leave it empty, or set a longer one.`);
+    config.listen.postToken = "";
   }
   if (config.listen.postToken && config.listen.postToken === config.listen.token) {
     warnings.push("listen.postToken is the same as listen.token, so scripts get the Bar's full access; leave listen.postToken empty to get a separate one.");

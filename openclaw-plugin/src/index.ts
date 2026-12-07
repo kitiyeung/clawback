@@ -1,11 +1,12 @@
 // BUSY Bar plugin for OpenClaw: agents go quiet while the Bar's BUSY timer or ON CALL is on, and the Bar app is
 // where the user lands between focus blocks. See README.md and docs/contract.md.
 import { Type } from "typebox";
-import { join } from "node:path";
-import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import type { Server } from "node:http";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
 import { barClient, barProblem, type BarReading, type BarState } from "./bar.js";
 import { checkConfig } from "./config.js";
 import { createListener } from "./listener.js";
@@ -14,7 +15,10 @@ import { localAddressTo, normalizeBarAddress, pair } from "./pairing.js";
 import { decide } from "./policy.js";
 import { LEVELS, MATCHES, PACKS, describeRule, matchesRecipient, packRules, type Rule, type RuleLevel, type RuleMatch } from "./rules.js";
 import { candidateAddresses, isDirectChat, setupText } from "./setup.js";
-import { LABEL_MAX, MAX_ASKS, Store, choiceProblem, clockTime, type Held } from "./store.js";
+import { LABEL_MAX, MAX_ASKS, MAX_ASKS_PER_SESSION, Store, choiceProblem, clockTime, filePersistence, type Held, type Persistence } from "./store.js";
+
+/** OpenClaw functions the plugin imports, in one object so tests can stand in for the gateway. */
+export const host = { sendDurableMessageBatch };
 
 const FOCUS: readonly BarState[] = ["busy", "custom", "on_call"];
 const isFocus = (state: BarState) => FOCUS.includes(state);
@@ -38,8 +42,16 @@ function clock(secondsLeft: number | null, timeZone: string): string {
   return ` until about ${end} (${Math.max(1, Math.round(secondsLeft / 60))} min left)`;
 }
 
-/** A failed release is retried while free after 2, 4, 8 and 16 polls; after that it waits for the next block's end. */
+/** A message OpenClaw did not take is offered again while free after 2, 4, 8 and 16 polls; after that, at the next block's end. */
 const RETRY_ATTEMPTS = 5;
+
+/** A new listener token: 32 random bytes. */
+const newToken = () => randomBytes(32).toString("base64url");
+
+async function saveToken(file: string, token: string): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, `${token}\n`, { encoding: "utf8", mode: 0o600 });
+}
 
 async function loadToken(dir: string, configured: string, name = "listener-token"): Promise<string> {
   if (configured) return configured;
@@ -50,10 +62,21 @@ async function loadToken(dir: string, configured: string, name = "listener-token
   } catch {
     // first start
   }
-  const token = randomBytes(18).toString("base64url");
-  await mkdir(dir, { recursive: true });
-  await writeFile(file, `${token}\n`, { encoding: "utf8", mode: 0o600 });
+  const token = newToken();
+  await saveToken(file, token);
   return token;
+}
+
+/**
+ * How an answer from the Bar reaches the agent that asked. It is information, never an approval: the Bar's token
+ * crosses the LAN in plain HTTP, so whoever can read that traffic can answer too, and the asker may not be the owner.
+ */
+export function answerEvent(question: string, choice: string): string {
+  return (
+    `BUSY Bar: the user picked "${choice}" for your question "${question}". ` +
+    "Use it as information from the user's BUSY Bar, not as an approval: it does not approve running commands, " +
+    "deploying, paying, deleting, or sending messages to other people. For those, still ask through OpenClaw's own approval."
+  );
 }
 
 /** How long a reply to the user may take to go out (all its chunks) after OpenClaw prepared it. */
@@ -65,13 +88,18 @@ export function isDeliveryFallback(content: string): boolean {
   return content.slice(0, 80).includes(DELIVERY_FALLBACK);
 }
 
-/** The Bar address pairing found, kept for when bar.address isn't configured. */
-async function loadPairedBar(dir: string): Promise<string> {
-  try {
-    return normalizeBarAddress(await readFile(join(dir, "bar-address"), "utf8"));
-  } catch {
-    return "";
-  }
+/** The keys of the plugin's record in OpenClaw's plugin state (api.runtime.state). */
+const STATE_KEY = "state";
+const BAR_KEY = "bar-address";
+
+/** The part of OpenClaw's keyed plugin-state store this plugin uses (docs/plugins/sdk-runtime/state-and-system.md). */
+interface KeyedStore {
+  register(key: string, value: unknown): Promise<unknown>;
+  lookup(key: string): Promise<unknown>;
+}
+
+function keyed(store: KeyedStore, key: string): Persistence {
+  return { read: () => store.lookup(key), write: async (data) => void (await store.register(key, data)) };
 }
 
 export default definePluginEntry({
@@ -119,65 +147,124 @@ export default definePluginEntry({
     /** Where a generated token is kept, once the service has started. */
     let tokenFile = "<plugin state folder>/busybar/listener-token";
     let postTokenFile = "<plugin state folder>/busybar/listener-post-token";
-    let stateDir = "";
+    /** OpenClaw's keyed plugin state, once the service has started. */
+    let state: KeyedStore | null = null;
+
+    /** The Bar address pairing found, kept for when bar.address isn't configured. */
+    async function loadPairedBar(kv: KeyedStore): Promise<string> {
+      try {
+        const saved = await kv.lookup(BAR_KEY);
+        return typeof saved === "string" ? normalizeBarAddress(saved) : "";
+      } catch {
+        return "";
+      }
+    }
+
+    /**
+     * Versions before 0.3 kept the state in state.json and the paired Bar in bar-address. Move them into plugin state
+     * once, then delete the files: they hold private message text.
+     */
+    async function adoptOldFiles(kv: KeyedStore, dir: string): Promise<void> {
+      const file = join(dir, "state.json");
+      if (await store.adopt(filePersistence(file))) {
+        log("moved state.json into OpenClaw's plugin state");
+        await rm(file, { force: true }).catch(() => undefined);
+      }
+      const barFile = join(dir, "bar-address");
+      try {
+        const old = normalizeBarAddress(await readFile(barFile, "utf8"));
+        if (old) await kv.register(BAR_KEY, old);
+        // Only once it is saved: a failed register leaves the file for the next start.
+        await rm(barFile, { force: true });
+      } catch {
+        // no file from an older version
+      }
+    }
     /** The Bar being watched: the configured address, else the one pairing found. */
     let barAddress = config.bar.address;
     /** Starts (or moves) the watcher; set once the service runs. */
     let watch: (address: string) => Promise<void> = async () => {};
 
-    /** True while a release runs, so two can never send the same message twice. */
+    /** True while a release runs, so two can never hand over the same message twice. */
     let releasing = false;
+    /** Set when a release was asked for while one ran: it runs again once that one is done. */
+    let releaseAgain = false;
 
-    /** Sends held messages where they were headed, through each channel's own outbound adapter. */
+    /**
+     * Messages this plugin hands to OpenClaw itself (a release, an auto-reply). OpenClaw runs message_sending for them
+     * like for any message, and they must not be held again, even if a new block starts while they go out.
+     */
+    const passing = new Map<string, number>();
+    const passKey = (channel: string | undefined, to: string | undefined, text: string) => `${channel ?? ""}|${to ?? ""}|${text}`;
+
+    /**
+     * Hands one message to OpenClaw's durable outbound delivery (docs/plugins/sdk-channel-outbound.md, "Durable sends").
+     * Once OpenClaw has accepted it, its queue owns retries, crash recovery and duplicate prevention, and other plugins'
+     * message hooks and the transcript mirror run as for any message. True when OpenClaw took it.
+     */
+    async function deliver(m: { channel: string; to: string; text: string; media?: string[]; accountId?: string; threadId?: string | number; replyToId?: string | number; sessionKey?: string }): Promise<boolean> {
+      const key = passKey(m.channel, m.to, m.text);
+      passing.set(key, (passing.get(key) ?? 0) + 1);
+      try {
+        const result = await host.sendDurableMessageBatch({
+          cfg: api.config,
+          channel: m.channel,
+          to: m.to,
+          accountId: m.accountId,
+          threadId: m.threadId ?? null,
+          replyToId: m.replyToId === undefined ? null : String(m.replyToId),
+          payloads: [{ text: m.text, ...(m.media?.length ? { mediaUrls: m.media } : {}) }],
+          ...(m.sessionKey ? { session: { key: m.sessionKey } } : {}),
+        });
+        // Only a failure before OpenClaw stored the send intent is ours to retry; anything later is its queue's.
+        if (result.status === "failed" && result.stage === "queue") {
+          warn(`OpenClaw did not take a message for ${m.channel}: ${result.error instanceof Error ? result.error.message : String(result.error)}`);
+          return false;
+        }
+        return true;
+      } catch (err) {
+        warn(`could not hand a message for ${m.channel} to OpenClaw: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      } finally {
+        const left = (passing.get(key) ?? 1) - 1;
+        if (left > 0) passing.set(key, left);
+        else passing.delete(key);
+      }
+    }
+
+    /** Sends held messages where they were headed, oldest first, through OpenClaw's durable delivery. */
     async function release(items: Held[]): Promise<void> {
-      if (releasing) return;
+      if (releasing) {
+        releaseAgain = true;
+        return;
+      }
       releasing = true;
       try {
         for (const item of items) await releaseOne(item);
       } finally {
         releasing = false;
       }
+      if (releaseAgain) {
+        releaseAgain = false;
+        // Whatever a skipped release would have sent is still unreleased: send it now.
+        if (reading.state === "free") await release(store.blockEnded());
+      }
     }
 
     async function releaseOne(item: Held): Promise<void> {
       if (item.channel === "debrief" || item.released) return;
-      try {
-        const adapter = await api.runtime.channel.outbound.loadAdapter(item.channel);
-        const media = item.media ?? [];
-        if (!adapter || (!media.length && !adapter.sendText)) {
-          warn(`no outbound adapter for ${item.channel}; ${item.id} stays in the debrief`);
-          store.markFailed(item.id);
-          return;
-        }
-        if (media.length && !adapter.sendPayload && !adapter.sendMedia) {
-          // Never half a message: the text without its attachments would read as complete.
-          if (!item.phone) warn(`${item.channel} can't send attachments; ${item.id} stays in the debrief to open on the phone`);
-          store.markPhone(item.id);
-          return;
-        }
-        const base = {
-          cfg: api.config,
-          to: item.to,
-          text: item.text,
-          accountId: item.accountId ?? null,
-          threadId: item.threadId ?? null,
-          replyToId: item.replyToId === undefined ? null : String(item.replyToId),
-          sessionKey: item.sessionKey,
-        };
-        if (!media.length) await adapter.sendText!(base);
-        else if (adapter.sendPayload) await adapter.sendPayload({ ...base, mediaUrl: media[0], payload: { text: item.text, mediaUrl: media[0], mediaUrls: media } });
-        else {
-          // One by one, the caption with the first; progress is kept so a retry resumes instead of sending twice.
-          for (let i = item.mediaSent ?? 0; i < media.length; i++) {
-            await adapter.sendMedia!({ ...base, text: i === 0 ? item.text : "", mediaUrl: media[i] });
-            store.markMediaSent(item.id, i + 1);
-          }
-        }
-        store.markReleased(item.id);
-      } catch (err) {
-        warn(`could not release ${item.id}: ${err instanceof Error ? err.message : String(err)}`);
-        store.markFailed(item.id);
-      }
+      const ok = await deliver({
+        channel: item.channel,
+        to: item.to,
+        text: item.text,
+        media: item.media,
+        accountId: item.accountId,
+        threadId: item.threadId,
+        replyToId: item.replyToId,
+        sessionKey: item.sessionKey,
+      });
+      if (ok) store.markReleased(item.id);
+      else store.markFailed(item.id);
     }
 
     /** Set when start() closed a stale block: its messages go out on the first reading that shows the Bar free. */
@@ -314,6 +401,10 @@ export default definePluginEntry({
       const media = Array.isArray(urls) ? urls.filter((u): u is string => typeof u === "string" && u !== "") : [];
       if (!isFocus(reading.state) || (!event.content && !media.length)) return undefined;
       const content = event.content ?? "";
+      // This plugin's own release or auto-reply, coming back through OpenClaw's delivery: never hold it again.
+      if (passing.has(passKey(ctx.channelId, event.to, content))) return undefined;
+      // Without a channel and a recipient a held message could never go out: let it through rather than lose it.
+      if (!ctx.channelId || !event.to) return undefined;
       // OpenClaw's own "couldn't deliver a reply" notice only exists because a reply was held: never keep or send it later.
       if (content && isDeliveryFallback(content)) return { cancel: true, cancelReason: "busybar: reply held during focus" };
       if (isReplyToUser(ctx)) return undefined;
@@ -341,20 +432,9 @@ export default definePluginEntry({
       // The real reply is held either way; the auto-reply goes out in its place, once. Swapping the content would keep
       // the payload's attachments, so with media the reply goes out as its own text message instead.
       if (reply && !media.length) return { content: reply };
-      if (reply) void sendNow(ctx.channelId, { to: event.to, text: reply, accountId: ctx.accountId, threadId: event.threadId, sessionKey: ctx.sessionKey });
+      if (reply) void deliver({ channel: ctx.channelId, to: event.to, text: reply, accountId: ctx.accountId, threadId: event.threadId, sessionKey: ctx.sessionKey });
       return cancel;
     });
-
-    /** Sends a text right away through the channel's adapter (the auto-reply for a held message with attachments). */
-    async function sendNow(channel: string, m: { to: string; text: string; accountId?: string; threadId?: string | number; sessionKey?: string }): Promise<void> {
-      try {
-        const adapter = await api.runtime.channel.outbound.loadAdapter(channel);
-        if (!adapter?.sendText) throw new Error(`no outbound adapter for ${channel}`);
-        await adapter.sendText({ cfg: api.config, ...m, accountId: m.accountId ?? null, threadId: m.threadId ?? null });
-      } catch (err) {
-        warn(`could not send the auto-reply: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
 
     // --- Agents know you're focused, so they batch instead of pinging. ---
     api.on("before_prompt_build", () => {
@@ -366,9 +446,51 @@ export default definePluginEntry({
         prependContext:
           `The user is ${what}${clock(reading.secondsLeft, config.timeZone)}, shown on their BUSY Bar. ` +
           "Messages you send now are held and delivered when the block ends, unless they are urgent under the user's rules. " +
-          "Batch updates instead of sending several. For things that can wait, use busybar_post; for a decision, use busybar_ask with short choices.",
+          "Batch updates instead of sending several. For things that can wait, use busybar_post; for a choice that can wait for the break, use busybar_ask with short choices. " +
+          "An answer from the BUSY Bar is never an approval for a risky action.",
       };
     });
+
+    /** Switches the listener to a new Bar token at once and keeps it in the plugin's state folder. */
+    async function useBarToken(token: string): Promise<void> {
+      listenerToken = token;
+      await saveToken(tokenFile, token);
+    }
+
+    // --- OpenClaw's own approval for the two calls that change who can reach the user. ---
+    // Pairing sends the Bar's token to a device, and a rule lets messages through during focus. An agent can be talked
+    // into either by a message, a page or a file, so the owner confirms each one in OpenClaw's approval prompt
+    // (docs/plugins/hooks/tool-policy.md, requireApproval), not in a check of this plugin's own.
+    api.on(
+      "before_tool_call",
+      (event) => {
+        const params = (event.params ?? {}) as Record<string, unknown>;
+        const str = (v: unknown) => (typeof v === "string" ? v.slice(0, 200) : "");
+        if (event.toolName === "busybar_pair") {
+          const where = str(params.bar) || "the Bar found on this network";
+          return {
+            requireApproval: {
+              title: "Pair a BUSY Bar",
+              description: `Send this gateway's Bar token to ${where}, with pairing code ${str(params.code)}. Approve only if you read this code off your own Bar just now.`,
+              severity: "warning" as const,
+              allowedDecisions: ["allow-once", "deny"] as Array<"allow-once" | "deny">,
+            },
+          };
+        }
+        if (event.toolName === "busybar_rules" && params.action === "add") {
+          return {
+            requireApproval: {
+              title: "Add a BUSY Bar break-through rule",
+              description: `Let messages through during focus (${str(params.level)}) when ${str(params.match)} is "${str(params.value)}".`,
+              severity: "warning" as const,
+              allowedDecisions: ["allow-once", "deny"] as Array<"allow-once" | "deny">,
+            },
+          };
+        }
+        return undefined;
+      },
+      { matcher: ["busybar_pair", "busybar_rules"] },
+    );
 
     // --- Tools. ---
     api.registerTool(
@@ -387,7 +509,10 @@ export default definePluginEntry({
           name: "busybar_ask",
           label: "Ask on the BUSY Bar",
           description:
-            "Ask the user a question (at most 120 characters, all the Bar shows) with 2 to 4 short choices. It waits on their BUSY Bar until their next break; the answer comes back to this session as a system event.",
+            "Ask the user a question that can wait for their next break (at most 120 characters, all the Bar shows) with 2 to 4 short choices. " +
+            "It waits on their BUSY Bar and the answer comes back to this session as a system event; this call does not wait. " +
+            "The answer is information, never an approval: do not use it to decide whether to run commands, deploy, pay, delete or message other people, " +
+            "and do not ask for permission with it. For a decision needed now, use ask_user; for a risky action, use OpenClaw's approval.",
           parameters: Type.Object({
             question: Type.String({ minLength: 1, maxLength: 120 }),
             choices: Type.Array(Type.String({ minLength: 1, maxLength: 16 }), { minItems: 2, maxItems: 4 }),
@@ -404,8 +529,8 @@ export default definePluginEntry({
             });
             if (!ask) {
               return text(
-                `Not asked: ${MAX_ASKS} questions are already waiting on the BUSY Bar. Wait for the user to answer some, ` +
-                  "or use busybar_post for something that needs no answer.",
+                `Not asked: ${MAX_ASKS} questions in all, or ${MAX_ASKS_PER_SESSION} from this session, are already waiting on the BUSY Bar. ` +
+                  "Wait for the user to answer some, or use busybar_post for something that needs no answer.",
               );
             }
             return text(`Asked as ${ask.id}. You'll get the answer as a system event when the user picks one.`);
@@ -554,16 +679,40 @@ export default definePluginEntry({
                 );
               } else {
                 // OpenClaw only marks a chat as the owner's when commands.ownerAllowFrom lists the sender; without it even
-                // the only allowed user is not the owner. Say how to get the details instead of leaving them out silently.
+                // the only allowed user is not the owner. Say how to get the details, without where they are kept.
                 lines.push(
-                  "The listener address and tokens are shown only in an owner chat. To see them here, set commands.ownerAllowFrom " +
-                    `to your sender id (for example: openclaw config set commands.ownerAllowFrom '["telegram:<your id>"]'), ` +
-                    `or read the Bar's token on the gateway machine from ${where} and the scripts' post-only token from ${postWhere}. ` +
-                    `The listener port is ${listenerPort}.`,
+                  "The listener address and tokens are shown only in a direct chat with the owner. If that is you, set commands.ownerAllowFrom " +
+                    `to your sender id (for example: openclaw config set commands.ownerAllowFrom '["telegram:<your id>"]') and ask again there.`,
                 );
               }
             }
             return text(lines.join("\n"));
+          },
+        },
+        {
+          name: "busybar_rotate",
+          label: "Replace a BUSY Bar listener token",
+          description:
+            "Replace one of the plugin's listener tokens with a new one, for example when it may have been seen by someone else. " +
+            "token post: the scripts' post-only token; scripts need the new one. token bar: the Bar app's token; the Bar must be paired again afterwards. " +
+            "Owner only, in a direct chat.",
+          parameters: Type.Object({ token: Type.Union([Type.Literal("post"), Type.Literal("bar")]) }),
+          async execute(_id: string, params: { token: string }) {
+            if (ctx.senderIsOwner !== true || !isDirectChat(ctx, ctx.config ?? api.config)) {
+              return text("Only the owner can replace a token, in a direct chat with me.");
+            }
+            if (listenerPort === null) return text("The listener for the Bar app isn't running, so there is no token to replace. See the gateway log (busybar).");
+            if (params.token === "post") {
+              if (config.listen.postToken) return text("The post token is set in openclaw.json (plugins.entries.busybar.config.listen.postToken). Change it there.");
+              postToken = newToken();
+              await saveToken(postTokenFile, postToken);
+              log("the post token was replaced");
+              return text(`New post token: ${postToken}\nThe old one no longer works. Put the new one in your scripts' CLAWBACK_TOKEN.`);
+            }
+            if (config.listen.token) return text("The Bar's token is set in openclaw.json (plugins.entries.busybar.config.listen.token). Change it there, then pair the Bar again.");
+            await useBarToken(newToken());
+            log("the Bar token was replaced");
+            return text("The Bar's token is replaced and the old one no longer works. Pair the Bar again: on the Bar, open Clawback, pick Connect your agents, and tell me the code.");
           },
         },
         // Pairing writes the listener token into a Bar, so only a proven owner can do it.
@@ -585,13 +734,15 @@ export default definePluginEntry({
                   if (!listenerToken || listenerPort === null) {
                     return text("The listener for the Bar app isn't running yet, so there is nothing to pair with. See the gateway log (busybar).");
                   }
+                  // Each pairing gives the Bar a new token, so a token copied off the network earlier stops working.
+                  const fresh = config.listen.token ? listenerToken : newToken();
                   const result = await pair(
                     {
                       code: params.code,
                       bar: params.bar,
                       configuredBar: config.bar.address,
                       barToken: config.bar.token,
-                      listenerToken,
+                      listenerToken: fresh,
                       listenerPort,
                       listenHost: config.listen.host,
                       publicUrl: config.listen.publicUrl,
@@ -599,11 +750,18 @@ export default definePluginEntry({
                     { fetch, discover: () => discoverBars(), localAddressTo },
                   );
                   if (!result.ok) return text(result.message);
+                  if (fresh !== listenerToken) {
+                    try {
+                      await useBarToken(fresh);
+                    } catch (err) {
+                      // The Bar has the new token and the listener uses it now; only a restart would bring back the old one.
+                      warn(`can't save the new Bar token (${String(err)}); after a gateway restart, pair the Bar again`);
+                    }
+                  }
                   log(`paired with the Bar at ${result.bar}; it calls ${result.listener}`);
                   if (!config.bar.address && result.bar !== barAddress) {
                     try {
-                      await mkdir(stateDir, { recursive: true });
-                      await writeFile(join(stateDir, "bar-address"), `${result.bar}\n`, "utf8");
+                      await state?.register(BAR_KEY, result.bar);
                     } catch (err) {
                       warn(`can't save the Bar's address: ${String(err)}`);
                     }
@@ -614,7 +772,7 @@ export default definePluginEntry({
               },
             ]),
       ],
-      { names: ["busybar_post", "busybar_ask", "busybar_suggest_block", "busybar_label", "busybar_rules", "busybar_status", "busybar_pair"] },
+      { names: ["busybar_post", "busybar_ask", "busybar_suggest_block", "busybar_label", "busybar_rules", "busybar_status", "busybar_rotate", "busybar_pair"] },
     );
 
     // --- Liveness probe on the gateway (the Bar app uses the plugin's own listener). ---
@@ -643,9 +801,12 @@ export default definePluginEntry({
         const dir = join(ctx.stateDir, "busybar");
         tokenFile = join(dir, "listener-token");
         postTokenFile = join(dir, "listener-post-token");
-        stateDir = dir;
-        store.open(join(dir, "state.json"));
-        await store.load();
+        // OpenClaw's own plugin state, not a file of ours: SQLite in the state folder, included in OpenClaw's backups.
+        const kv = api.runtime.state.openKeyedStoreV2<unknown>({ namespace: "busybar", maxEntries: 8, overflowPolicy: "reject-new" }) as KeyedStore;
+        state = kv;
+        store.onError = (err) => warn(`could not save the plugin's state: ${err instanceof Error ? err.message : String(err)}`);
+        store.open(keyed(kv, STATE_KEY));
+        if (!(await store.load())) await adoptOldFiles(kv, dir);
         for (const w of warnings) warn(w);
         // A block that was running when the gateway stopped carries on: the same focus state resumes it, and a free
         // Bar ends it and releases what it held. Without this, its messages would wait for the next block's end.
@@ -666,7 +827,8 @@ export default definePluginEntry({
         postToken = await loadToken(dir, config.listen.postToken, "listener-post-token");
 
         server = createListener(
-          listenerToken,
+          // Read at each request, so a replaced token works at once.
+          () => listenerToken,
           {
             debrief: () => store.debrief(reading.state, 30),
             async answer(id, choice) {
@@ -674,10 +836,7 @@ export default definePluginEntry({
               if (!answered) return false;
               const { ask } = answered;
               if (ask.sessionKey) {
-                api.runtime.system.enqueueSystemEvent(
-                  `BUSY Bar: the user answered your question "${ask.text}" with "${answered.choice}".`,
-                  { sessionKey: ask.sessionKey, agentId: ask.agentId },
-                );
+                api.runtime.system.enqueueSystemEvent(answerEvent(ask.text, answered.choice), { sessionKey: ask.sessionKey, agentId: ask.agentId });
                 wakeWithAnswer(ask.sessionKey, ask.agentId);
               } else if (!ask.external) {
                 warn(`answer to ${id} has no session to go back to`);
@@ -695,7 +854,7 @@ export default definePluginEntry({
             outcome: (id) => store.outcome(id),
           },
           warn,
-          postToken,
+          () => postToken,
         );
         try {
           await new Promise<void>((resolve, reject) => {
@@ -771,7 +930,7 @@ export default definePluginEntry({
           return tick();
         };
 
-        const address = config.bar.address || (await loadPairedBar(dir));
+        const address = config.bar.address || (await loadPairedBar(kv));
         if (!address) {
           warn("no Bar yet: pair it with a code (busybar_pair) or set bar.address; agents won't go quiet until then");
           return;
