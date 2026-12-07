@@ -123,6 +123,29 @@ export type PairResult =
       message: string;
     };
 
+/** The app's pair.json is a few dozen bytes; anything much larger is not a Bar. */
+const PAIR_FILE_MAX = 4096;
+
+/** The body as text, or an error past `max` bytes, so a device that answers with a huge body can't fill memory. */
+async function limitedText(res: Response, max: number): Promise<string> {
+  if (Number(res.headers.get("content-length") ?? 0) > max) throw new Error("too large");
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error("too large");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 type Probe = { found: "match" | "expired" | "other" | "none" | "locked" | "unreachable" };
 
 function obj(value: unknown): Record<string, unknown> {
@@ -161,7 +184,7 @@ export async function pair(req: PairRequest, deps: PairDeps): Promise<PairResult
     if (!res.ok) return { found: "none" };
     let file: Record<string, unknown>;
     try {
-      file = obj(JSON.parse(await res.text()));
+      file = obj(JSON.parse(await limitedText(res, PAIR_FILE_MAX)));
     } catch {
       return { found: "none" };
     }
