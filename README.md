@@ -151,8 +151,7 @@ BUSY Bar, or the [BUSY Bar Emulator](https://github.com/busy-app/busybar-emulato
 They can run anywhere, as long as each can reach the other over the network.
 
 1. **Install the plugin.** Ask your main agent to install and configure it, or do it
-   yourself. From ClawHub, once it is published there
-   :
+   yourself. One line, from ClawHub:
 
    ```sh
    openclaw plugins install clawhub:@kitiyeung/openclaw-clawback
