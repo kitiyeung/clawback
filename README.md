@@ -381,6 +381,10 @@ cd openclaw-plugin && npm ci --ignore-scripts && npm run typecheck && npm test
 Built for the [BUSY Bar JS Apps Contest](https://busy.app/pages/js-apps-contest).
 Not affiliated with BUSY or OpenClaw.
 
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licence
 
 MIT. See [LICENSE](LICENSE).
