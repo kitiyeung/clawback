@@ -1,0 +1,54 @@
+{
+  "format_version": 1,
+  "version": 1,
+  "fields": {
+    "address": {
+      "type": "string",
+      "label": "Listener address",
+      "description": "The plugin's listener, like http://192.168.1.20:18790. Empty: demo.",
+      "default": "",
+      "max_length": 200
+    },
+    "token": {
+      "type": "string",
+      "label": "Token",
+      "description": "The plugin's token. Your agent tells you both when it sets the plugin up.",
+      "default": "",
+      "max_length": 128,
+      "sensitive": true
+    },
+    "screens": {
+      "type": "enum",
+      "label": "Who can see the screens",
+      "description": "Private text never shows on a public screen.",
+      "default": "back_private",
+      "options": [
+        { "value": "back_private", "label": "Front public, back private" },
+        { "value": "both_public", "label": "Both public: counts only" }
+      ]
+    },
+    "demo": {
+      "type": "boolean",
+      "label": "Demo mode",
+      "description": "Show a scripted day instead of your agents.",
+      "default": false
+    },
+    "sound": {
+      "type": "boolean",
+      "label": "Chime for new questions",
+      "description": "A short chime when an agent asks something while the app is open. Never during focus.",
+      "default": true
+    },
+    "character": {
+      "type": "enum",
+      "label": "Character",
+      "description": "Who keeps you company on the front screen.",
+      "default": "crab",
+      "options": [
+        { "value": "crab", "label": "Crab" },
+        { "value": "octopus", "label": "Octopus" },
+        { "value": "robot", "label": "Robot" }
+      ]
+    }
+  }
+}

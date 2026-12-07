@@ -1,0 +1,9 @@
+app: Installed io.github.kitiyeung.clawback 0.2.0
+system: Audio: /ext/apps_assets/busy/sounds/countdown_tick.snd, 0.2 s
+system: Audio: /ext/apps_assets/busy/sounds/countdown_tick.snd, 0.2 s
+system: Audio: /ext/apps_assets/busy/sounds/countdown_tick.snd, 0.2 s
+system: Audio: /ext/apps_assets/busy/sounds/countdown_finish.snd, 0.2 s
+system: Audio: /ext/apps_assets/busy/sounds/session_completed.snd, 2.3 s
+app: Launch io.github.kitiyeung.clawback (heap 128 KiB)
+system: Audio: /ext/apps_assets/shared/sounds/calendar_event_starts.snd, 1.5 s
+app: App io.github.kitiyeung.clawback exited: quit; heap peak 47.9 of 128 KiB

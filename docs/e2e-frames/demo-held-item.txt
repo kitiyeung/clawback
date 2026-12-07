@@ -1,0 +1,16 @@
+front:
+  f_l1       text      (19,-1) bold #FFFFFFFF "21 held"
+  f_char     animation (0,0)   animation
+  f_l2       text      (19,8) small #A0A0A0FF "3 blocks today"
+back:
+  b_cap      text      (2,0) small #AAAAAAFF "DEMO: AFTER 25 MIN FOCUS"
+  b_pos      text      (143,0) small #AAAAAAFF "2/8"
+  b_who      text      (16,10) bold #FFFFFFFF "main"
+  b_meta     text      (47,12) small #666666FF "TO TELEGRAM, 3 MIN AGO"
+  b_trk0     rectangle (144,12)  #333333FF 2x7
+  b_icon     xpmbitmap (2,13)   xpmbitmap
+  b_thm      rectangle (144,19)  #FFFFFFFF 2x7
+  b_t0       text      (2,25) large #FFFFFFFF "PR #31 passed CI and"
+  b_trk1     rectangle (144,26)  #333333FF 2x42
+  b_t1       text      (2,38) large #FFFFFFFF "is ready to merge"
+  b_h0       text      (2,70) small #FFFFFFFF "Dismissed"

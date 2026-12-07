@@ -1,0 +1,9 @@
+{
+  "format_version": 1,
+  "id": "io.github.kitiyeung.clawback",
+  "name": "Clawback",
+  "version": "0.2.0",
+  "api_version": "27.14.0",
+  "description": "Your agents hold what they send while you focus; turn to APPS for the debrief and start the next block in one press.",
+  "author": "Kit"
+}
